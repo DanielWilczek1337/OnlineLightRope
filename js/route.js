@@ -195,7 +195,7 @@ export function solveRoute(g, s) {
     const e = g.edges[k];
     const pts = e.a === from ? e.pts : e.pts.slice().reverse();
     const kind = e.kind === 'bridge' ? 'bridge' : timesUsed[k] > 1 ? 'double' : 'line';
-    segments.push({ pts, kind, edge: k });
+    segments.push({ pts, kind, edge: k, rev: e.a !== from, times: timesUsed[k] });
   }
 
   const lengths = { total: 0, line: 0, double: 0, bridge: 0, drawing: 0 };

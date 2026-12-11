@@ -1,5 +1,6 @@
 import { analyse } from './pipeline.js';
 import { nearestEdgePoint } from './graph.js';
+import { smoothRoute, KIND } from './smooth.js';
 
 const $ = id => document.getElementById(id);
 const MAX_SIDE = 1200; // working resolution cap (px)
@@ -9,7 +10,7 @@ const DEFAULTS = {
   threshold: 128, filled: 'outline', spurPx: null,
   heightMm: 300, startMode: 'lowest', bandPct: 10,
   ropeD: 13, bendR: 30, nozzle: 0.4, wallLines: 3, snapPct: 85, clipSpacing: 40,
-  bedX: 220, bedY: 220, bedZ: 250,
+  bedX: 220, bedY: 220, bedZ: 250, view: 'rope',
 };
 const settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('lightrope.settings') || '{}') };
 const save = () => localStorage.setItem('lightrope.settings', JSON.stringify(settings));
@@ -17,16 +18,17 @@ const save = () => localStorage.setItem('lightrope.settings', JSON.stringify(set
 // per-image state
 let imageData = null, imageBitmap = null;
 let excludePts = [], startPt = null;
-let result = null;
+let result = null; // stage 1
+let rope = null;   // stage 2
 
 // ---------- controls ----------
-function bindNumber(id, key, onChange = recompute) {
+function bindNumber(id, key, onChange) {
   const el = $(id);
   el.value = settings[key];
   el.addEventListener('change', () => {
     const v = parseFloat(el.value);
-    if (!Number.isFinite(v)) { el.value = settings[key]; return; }
-    settings[key] = v; save(); onChange();
+    if (!Number.isFinite(v) || v <= 0) { el.value = settings[key]; return; }
+    settings[key] = v; save(); onChange && onChange();
   });
 }
 
@@ -65,7 +67,17 @@ function initControls() {
     if (result?.bbox && wmm > 0) setHeight(wmm * bboxH() / bboxW());
   });
 
-  for (const k of ['ropeD', 'bendR', 'nozzle', 'wallLines', 'snapPct', 'clipSpacing', 'bedX', 'bedY', 'bedZ']) bindNumber(k, k, () => {});
+  // rope (stage 2) + printer (stage 3)
+  bindNumber('ropeD', 'ropeD', scheduleRope);
+  bindNumber('bendR', 'bendR', scheduleRope);
+  for (const k of ['nozzle', 'wallLines', 'snapPct', 'clipSpacing', 'bedX', 'bedY', 'bedZ']) bindNumber(k, k);
+
+  // view
+  for (const r of document.querySelectorAll('input[name=view]')) {
+    r.checked = r.value === settings.view;
+    r.addEventListener('change', () => { settings.view = r.value; save(); applyView(); });
+  }
+  document.body.classList.toggle('view-route', settings.view === 'route');
 
   // player
   $('play').addEventListener('click', togglePlay);
@@ -94,11 +106,16 @@ function setClickMode(mode) {
   document.querySelector(`input[name=clickMode][value=${mode}]`).checked = true;
 }
 const clickMode = () => document.querySelector('input[name=clickMode]:checked').value;
+const ropeView = () => settings.view === 'rope' && rope && !rope.error;
 function updateBandVisibility() { $('bandRow').style.display = settings.startMode === 'cheapest' ? '' : 'none'; }
 function updateSpurLabel() {
   const v = settings.spurPx ?? result?.spur ?? 0;
   $('spur').value = v;
   $('spurOut').textContent = v + ' px' + (settings.spurPx == null ? ' (auto)' : '');
+}
+function applyView() {
+  document.body.classList.toggle('view-route', settings.view === 'route');
+  buildRoutePath(); renderStats(); draw();
 }
 
 const bboxW = () => Math.max(1, result.bbox.maxX - result.bbox.minX);
@@ -107,6 +124,7 @@ function setHeight(hmm) {
   if (!(hmm > 0)) return;
   settings.heightMm = Math.round(hmm); save();
   updateSizeFields(); renderStats();
+  scheduleRope();
 }
 function updateSizeFields() {
   $('heightMm').value = settings.heightMm;
@@ -142,8 +160,9 @@ async function loadImage(bmp) {
 }
 
 // ---------- compute ----------
-let recomputeTimer = 0;
+let recomputeTimer = 0, ropeTimer = 0;
 function scheduleRecompute() { clearTimeout(recomputeTimer); recomputeTimer = setTimeout(recompute, 120); }
+function scheduleRope() { clearTimeout(ropeTimer); ropeTimer = setTimeout(() => { computeRope(); buildRoutePath(); renderStats(); draw(); }, 120); }
 
 function recompute() {
   if (!imageData) return;
@@ -154,50 +173,96 @@ function recompute() {
       excludePts, startMode: settings.startMode, startPt, bandPct: settings.bandPct,
     });
     result.ms = performance.now() - t0;
-    if (!result.empty) buildRoutePath();
   } catch (err) {
     console.error(err);
     result = { error: err.message };
   }
+  computeRope();
+  buildRoutePath();
   updateSpurLabel(); updateSizeFields(); renderStats();
   $('progress').value = 1000;
   draw();
 }
 
-// flatten the route into one polyline with per-point kind + cumulative length
-let routePts = [], routeKinds = [], routeCum = [];
-function buildRoutePath() {
-  routePts = []; routeKinds = []; routeCum = [];
-  let acc = 0;
-  for (const seg of result.route.segments) {
-    seg.pts.forEach((p, i) => {
-      if (i === 0 && routePts.length) return;
-      if (routePts.length) { const q = routePts[routePts.length - 1]; acc += Math.hypot(p[0] - q[0], p[1] - q[1]); }
-      routePts.push(p); routeKinds.push(seg.kind); routeCum.push(acc);
-    });
+function computeRope() {
+  rope = null;
+  if (!result || result.error || result.empty) return;
+  const t0 = performance.now();
+  try {
+    rope = smoothRoute(result, { mmPerPx: mmPerPx(), ropeD: settings.ropeD, bendR: settings.bendR });
+    rope.ms = performance.now() - t0;
+  } catch (err) {
+    console.error(err);
+    rope = { error: err.message };
   }
+  window.__lightrope = { result, rope }; // for debugging in the console
+}
+
+// the polyline currently shown/animated (image px) with per-point kind, deviation flag and cumulative length
+let routePts = [], routeKinds = [], routeDev = [], routeCum = [];
+function buildRoutePath() {
+  routePts = []; routeKinds = []; routeDev = []; routeCum = [];
+  if (!result || result.error || result.empty) return;
+  if (ropeView()) {
+    const k = mmPerPx();
+    for (let i = 0; i < rope.xs.length; i++) {
+      routePts.push([rope.xs[i] / k, rope.ys[i] / k]);
+      routeKinds.push(KIND[rope.kinds[i]]);
+      routeDev.push(rope.tight[i] ? 2 : rope.dev[i]);
+    }
+  } else {
+    for (const seg of result.route.segments) {
+      seg.pts.forEach((p, i) => {
+        if (i === 0 && routePts.length) return;
+        routePts.push(p); routeKinds.push(seg.kind); routeDev.push(0);
+      });
+    }
+  }
+  let acc = 0;
+  routePts.forEach((p, i) => {
+    if (i) acc += Math.hypot(p[0] - routePts[i - 1][0], p[1] - routePts[i - 1][1]);
+    routeCum.push(acc);
+  });
 }
 
 // ---------- stats ----------
 function renderStats() {
   const el = $('stats');
   if (!result) { el.innerHTML = ''; return; }
-  if (result.error) { el.innerHTML = `<div class="warn"><b>Error</b>${result.error}</div>`; return; }
-  if (result.empty) { el.innerHTML = `<div class="warn"><b>No lines</b>Try a higher ink threshold.</div>`; return; }
+  if (result.error) { el.innerHTML = card('Error', result.error, true); return; }
+  if (result.empty) { el.innerHTML = card('No lines', 'Try a higher ink threshold.', true); return; }
   const k = mmPerPx();
+  const m = mm => (mm / 1000).toFixed(2) + ' m';
+  const size = `${Math.round(bboxW() * k)} × ${settings.heightMm} mm`;
+
+  if (ropeView()) {
+    const s = rope.stats;
+    el.innerHTML = [
+      card(m(s.total), 'Rope length needed'),
+      card(s.tightLen ? `${rope.tightSpots.length} · ${m(s.tightLen)}` : 'none ✓', `Spots still tighter than ${settings.bendR} mm`, s.tightLen > 0),
+      card(`${s.bulbs}` + (s.shortEnds ? ` · ${s.shortEnds} too short` : ''),
+        `Depth loops at line ends (frame ≈ ${Math.round(s.depth)} mm deep there)`, s.shortEnds > 0),
+      card(m(s.devLen) + ' · ' + pct(s.devLen, s.total), `Moved > ${Math.round(s.devLimit)} mm off the drawing`, s.devLen > 0),
+      card(String(rope.clashes.length), 'Spots where the rope touches / crosses itself', rope.clashes.length > 0),
+      card(String(s.enlarged), `Small rings enlarged to ${settings.bendR} mm radius`),
+      card(size, 'Size'),
+      card(Math.round(result.ms + rope.ms) + ' ms', 'Compute time'),
+    ].join('');
+    return;
+  }
   const L = result.route.lengths;
-  const m = px => (px * k / 1000).toFixed(2) + ' m';
-  const cards = [
-    ['Rope length needed', m(L.total)],
-    ['Drawing lines', m(L.drawing)],
-    ['Retraced (runs twice)', m(L.double / 2) + ` · ${pct(L.double / 2, L.drawing)}`, L.double > 0],
-    ['Added links', result.bridgeCount ? `${result.bridgeCount} · ${m(L.bridge)}` : 'none', result.bridgeCount > 0],
-    ['Size', `${Math.round(bboxW() * k)} × ${settings.heightMm} mm`],
-    ['Filled shapes → rings', String(result.filledCount)],
-    ['Compute time', Math.round(result.ms) + ' ms'],
-  ];
-  el.innerHTML = cards.map(([t, v, warn]) => `<div class="${warn ? 'warn' : ''}"><b>${v}</b>${t}</div>`).join('');
+  const mp = px => m(px * k);
+  el.innerHTML = [
+    card(mp(L.total), 'Route length (drawing)'),
+    card(mp(L.drawing), 'Drawing lines'),
+    card(mp(L.double / 2) + ' · ' + pct(L.double / 2, L.drawing), 'Retraced (runs twice)', L.double > 0),
+    card(result.bridgeCount ? `${result.bridgeCount} · ${mp(L.bridge)}` : 'none', 'Links between parts (covered)', result.bridgeCount > 0),
+    card(size, 'Size'),
+    card(String(result.filledCount), 'Filled shapes → rings'),
+    card(Math.round(result.ms) + ' ms', 'Compute time'),
+  ].join('');
 }
+const card = (v, t, warn) => `<div class="${warn ? 'warn' : ''}"><b>${v}</b>${t}</div>`;
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0) + ' %';
 
 // ---------- drawing ----------
@@ -214,9 +279,13 @@ function draw() {
   ctx.clearRect(0, 0, cv.width, cv.height);
   if (!imageData) return;
 
-  // fit the drawing (not the whole image with its margins) into the view
+  // fit the drawing (plus the rope's extra reach) into the view
   const pad = 24;
-  const b = result?.bbox || { minX: 0, minY: 0, maxX: imageData.width, maxY: imageData.height };
+  let b = result?.bbox || { minX: 0, minY: 0, maxX: imageData.width, maxY: imageData.height };
+  if (ropeView() && routePts.length) {
+    b = { ...b };
+    for (const [x, y] of routePts) { b.minX = Math.min(b.minX, x); b.maxX = Math.max(b.maxX, x); b.minY = Math.min(b.minY, y); b.maxY = Math.max(b.maxY, y); }
+  }
   const bw = Math.max(1, b.maxX - b.minX), bh = Math.max(1, b.maxY - b.minY);
   const s = Math.min((W - 2 * pad) / bw, (H - 2 * pad) / bh);
   view = { s, ox: W / 2 - ((b.minX + b.maxX) / 2) * s, oy: H / 2 - ((b.minY + b.maxY) / 2) * s };
@@ -229,7 +298,10 @@ function draw() {
   if (!result || result.error) return;
 
   const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  const C = { line: css('--line'), double: css('--double'), bridge: css('--bridge'), excl: css('--excl'), start: css('--start'), end: css('--end') };
+  const C = {
+    line: css('--line'), double: css('--double'), bridge: css('--bridge'), excl: css('--excl'),
+    start: css('--start'), end: css('--end'), bulb: css('--bulb'), dev: css('--dev'), covered: css('--covered'), tight: css('--tight'),
+  };
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
 
   // excluded lines
@@ -238,41 +310,58 @@ function draw() {
   ctx.setLineDash([]);
   if (result.empty) return;
 
-  // whole drawing, faint (what the route will cover)
-  ctx.strokeStyle = '#c9ced8'; ctx.lineWidth = 3 * px;
+  // whole drawing, faint
+  const isRope = ropeView();
+  ctx.strokeStyle = isRope ? '#9aa3b2' : '#c9ced8'; ctx.lineWidth = (isRope ? 1.5 : 3) * px;
   for (const e of result.graph.edges) if (e.kind !== 'bridge') polyline(ctx, e.pts);
 
-  // route up to progress
+  // visible part of the route
   const total = routeCum[routeCum.length - 1] || 0;
   const upto = total * (+$('progress').value / 1000);
-  let head = routePts[0];
-  for (let i = 1; i < routePts.length; i++) {
-    if (routeCum[i - 1] > upto) break;
-    const a = routePts[i - 1];
-    let b = routePts[i];
-    if (routeCum[i] > upto) {
-      const t = (upto - routeCum[i - 1]) / (routeCum[i] - routeCum[i - 1] || 1);
-      b = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-    }
-    const kind = routeKinds[i];
-    ctx.strokeStyle = C[kind];
-    ctx.lineWidth = (kind === 'double' ? 4 : 3) * px;
-    if (kind === 'bridge') ctx.setLineDash([6 * px, 4 * px]); else ctx.setLineDash([]);
-    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
-    head = b;
+  const vis = [];
+  for (let i = 0; i < routePts.length; i++) {
+    if (routeCum[i] <= upto) { vis.push(routePts[i]); continue; }
+    const a = routePts[i - 1], b2 = routePts[i];
+    const t = (upto - routeCum[i - 1]) / (routeCum[i] - routeCum[i - 1] || 1);
+    vis.push([a[0] + (b2[0] - a[0]) * t, a[1] + (b2[1] - a[1]) * t]);
+    break;
   }
-  ctx.setLineDash([]);
+  const kindAt = i => routeKinds[Math.min(i, routeKinds.length - 1)];
+
+  if (isRope) {
+    const w = Math.max(2 * px, settings.ropeD / mmPerPx());
+    ctx.globalAlpha = 0.9;
+    ctx.lineWidth = w + 6 * px;
+    strokeRuns(ctx, vis, i => (routeDev[i] === 2 ? C.tight : routeDev[i] ? C.dev : null));
+    ctx.lineWidth = w;
+    const col = { line: C.line, double: C.double, bridge: C.covered, bulb: C.bulb };
+    strokeRuns(ctx, vis, i => col[kindAt(i)]);
+    ctx.globalAlpha = 1;
+    // centre line for readability
+    ctx.lineWidth = 1 * px; ctx.strokeStyle = 'rgba(255,255,255,.7)';
+    strokeRuns(ctx, vis, () => 'c');
+    for (const c of rope.clashes) {
+      const k = mmPerPx();
+      ctx.strokeStyle = '#111'; ctx.lineWidth = 2 * px;
+      ctx.beginPath(); ctx.arc(c.x / k, c.y / k, w * 0.9 + 4 * px, 0, Math.PI * 2); ctx.stroke();
+    }
+  } else {
+    ctx.lineWidth = 3 * px;
+    strokeRuns(ctx, vis, i => C[kindAt(i)], i => (kindAt(i) === 'bridge' ? [6 * px, 4 * px] : null));
+  }
 
   if ($('showArrows').checked) drawArrows(ctx, upto, px);
 
   // candidates of the "cheapest start" search
-  for (const c of result.candidates || []) {
+  if (!isRope) for (const c of result.candidates || []) {
     ctx.fillStyle = 'rgba(26,158,90,.35)';
     ctx.beginPath(); ctx.arc(c.x, c.y, 4 * px, 0, Math.PI * 2); ctx.fill();
   }
 
-  dot(ctx, result.end, C.end, 6 * px);
-  dot(ctx, result.start, C.start, 7 * px);
+  const first = routePts[0], last = routePts[routePts.length - 1];
+  if (last) dot(ctx, { x: last[0], y: last[1] }, C.end, 6 * px);
+  if (first) dot(ctx, { x: first[0], y: first[1] }, C.start, 7 * px);
+  const head = vis[vis.length - 1];
   if (head && upto < total) dot(ctx, { x: head[0], y: head[1] }, '#111', 5 * px);
 
   // hover highlight
@@ -282,6 +371,24 @@ function draw() {
     polyline(ctx, hover.pts); ctx.globalAlpha = 1;
     if (clickMode() === 'start') dot(ctx, { x: hover.x, y: hover.y }, C.start, 5 * px);
   }
+}
+
+// stroke a polyline in runs of equal colour (one path per run, so no overlaps at joints)
+function strokeRuns(ctx, P, colorAt, dashAt) {
+  let i = 1;
+  while (i < P.length) {
+    const c = colorAt(i);
+    if (!c) { i++; continue; }
+    const dash = dashAt ? dashAt(i) : null;
+    ctx.beginPath(); ctx.moveTo(P[i - 1][0], P[i - 1][1]);
+    let j = i;
+    while (j < P.length && colorAt(j) === c) { ctx.lineTo(P[j][0], P[j][1]); j++; }
+    if (c !== 'c') ctx.strokeStyle = c;
+    ctx.setLineDash(dash || []);
+    ctx.stroke();
+    i = j;
+  }
+  ctx.setLineDash([]);
 }
 
 function polyline(ctx, pts) {

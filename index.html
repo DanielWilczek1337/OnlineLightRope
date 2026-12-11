@@ -9,7 +9,7 @@
 <body>
   <header>
     <h1>Light Rope Frame Generator</h1>
-    <span class="stage">Stage 1: single rope route</span>
+    <span class="stage">Stage 2: rope path with bend radius</span>
   </header>
 
   <main>
@@ -69,12 +69,17 @@
         <button type="button" id="clearExcl" class="link">include all lines again</button>
       </section>
 
-      <section class="later">
-        <h2>Rope &amp; printer <small>(used from stage 2)</small></h2>
+      <section>
+        <h2>4. Rope</h2>
         <div class="row">
           <label>Rope Ø (mm) <input type="number" id="ropeD" min="3" step="0.5"></label>
           <label>Min. bend radius (mm) <input type="number" id="bendR" min="5" step="1"></label>
         </div>
+        <p class="hint">Check the rope's datasheet: often given as a minimum bend <em>diameter</em>, so halve it.</p>
+      </section>
+
+      <section class="later">
+        <h2>Printer <small>(used from stage 3)</small></h2>
         <div class="row">
           <label>Nozzle (mm) <input type="number" id="nozzle" min="0.1" step="0.1"></label>
           <label>Wall lines <input type="number" id="wallLines" min="1" step="1"></label>
@@ -97,6 +102,10 @@
         <div id="empty">Load a line drawing to start.</div>
       </div>
       <div id="player">
+        <div class="seg viewSel" role="radiogroup" aria-label="View">
+          <label><input type="radio" name="view" value="route"> Drawing route</label>
+          <label><input type="radio" name="view" value="rope" checked> Rope (bend radius)</label>
+        </div>
         <button type="button" id="play" title="Play route animation">▶</button>
         <input type="range" id="progress" min="0" max="1000" value="1000" aria-label="Route progress">
         <label class="inline"><input type="checkbox" id="showImage" checked> image</label>
@@ -104,8 +113,12 @@
       </div>
       <div id="legend">
         <span><i class="sw line"></i>rope, single pass</span>
-        <span><i class="sw double"></i>retraced (rope runs twice)</span>
+        <span><i class="sw double"></i>retraced (two strands, one behind the other)</span>
         <span><i class="sw bridge"></i>link between separate parts (covered, stays dark)</span>
+        <span class="ropeOnly"><i class="sw bulb"></i>turn-around loop in depth at a line end (sticks out front &amp; back)</span>
+        <span class="ropeOnly"><i class="sw dev"></i>moved more than one rope Ø off the drawing</span>
+        <span class="ropeOnly"><i class="sw tight"></i>still tighter than the bend radius</span>
+        <span class="ropeOnly"><i class="ring"></i>rope touches / crosses itself</span>
         <span><i class="sw excl"></i>excluded</span>
         <span><i class="dot start"></i>start</span>
         <span><i class="dot end"></i>end</span>

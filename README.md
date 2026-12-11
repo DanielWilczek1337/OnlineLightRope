@@ -7,11 +7,24 @@ Everything runs in the browser (static site, no server, your images never leave 
 
 1. **Single rope route** *(done)*: find one continuous path that covers every line of the drawing,
    starting at the bottom (power inlet), retracing as little as possible.
-2. **Bend radius** *(next)*: smooth the route so no curve is tighter than the rope's minimum bend radius.
-3. **STL export**: a freestanding frame with a thin backbone and snap clips along the route,
+2. **Bend radius** *(done)*: turn the route into a 3D rope path in mm that never bends tighter than
+   the rope's minimum bend radius (see below).
+3. **STL export** *(next)*: a freestanding frame with a thin backbone and snap clips along the route,
    sized for the rope diameter, nozzle/wall settings and split to fit the print bed.
    Link sections (where the rope crosses between separate parts of the drawing) get an
-   opaque sleeve so they stay dark. Retraced sections get a deeper channel for two stacked strands.
+   opaque sleeve so they stay dark. Depth loops and stacked strands get matching holders.
+
+## How stage 2 works
+
+- Lines the rope runs twice get two strands **one behind the other** (front / back), so from
+  each side they look like a single line.
+- At a line end the rope turns around in a **loop standing in depth** (keyhole of three arcs of
+  the bend radius), lying along the line. From the front the line just ends; the frame gets
+  about 2 × radius + rope Ø of depth there. Line ends that are too short for this are reported.
+- Small isolated rings (e.g. an eye) are enlarged to the bend radius.
+- Every point whose bend is tighter than the radius is moved exactly as much as needed;
+  nothing moves more than 1.5 × radius. Spots that still can't make it (cusps, very narrow
+  details) are highlighted, together with where the rope left the drawing or touches itself.
 
 ## How stage 1 works
 

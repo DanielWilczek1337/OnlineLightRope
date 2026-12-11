@@ -9,6 +9,10 @@
   --double: #e0393e;
   --bridge: #f08c00;
   --excl: #a3a9b5;
+  --bulb: #c2410c;
+  --dev: #d633a8;
+  --covered: #4b5260;
+  --tight: #facc15;
   --start: #1a9e5a;
   --end: #8b3fd1;
 }
@@ -76,6 +80,13 @@ body.dragging #canvasWrap { outline: 3px dashed var(--accent); outline-offset: -
 .sw.double { background: var(--double); }
 .sw.bridge { background: repeating-linear-gradient(90deg, var(--bridge) 0 5px, transparent 5px 8px); }
 .sw.excl { background: repeating-linear-gradient(90deg, var(--excl) 0 4px, transparent 4px 7px); }
+.sw.bulb { background: var(--bulb); }
+.sw.dev { background: var(--dev); }
+.sw.tight { background: var(--tight); height: 8px; }
+.ring { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 2px solid #111; }
+body.view-route .ropeOnly { display: none !important; }
+.viewSel { display: flex; gap: 10px; }
+.viewSel label { display: flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 13px; }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
 .dot.start { background: var(--start); }
 .dot.end { background: var(--end); }
