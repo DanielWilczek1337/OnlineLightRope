@@ -1,0 +1,3 @@
+# Local test images (may be copyrighted, keep them out of the public repo)
+samples/
+.claude/settings.local.json

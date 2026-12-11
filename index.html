@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Light Rope Frame Generator</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header>
+    <h1>Light Rope Frame Generator</h1>
+    <span class="stage">Stage 1: single rope route</span>
+  </header>
+
+  <main>
+    <aside id="panel">
+      <section>
+        <h2>1. Drawing</h2>
+        <label class="file">
+          <input type="file" id="file" accept="image/*">
+          <span>Choose image…</span>
+        </label>
+        <p class="hint">or drop a black-on-white line drawing anywhere on the page.</p>
+        <label>Ink threshold <output id="thresholdOut"></output>
+          <input type="range" id="threshold" min="20" max="240" step="1">
+        </label>
+        <p class="hint">Lower = only darker pixels count as lines (drops grey borders and shadows).</p>
+        <label>Filled shapes (e.g. eye dots)
+          <select id="filled">
+            <option value="outline">Trace as a ring</option>
+            <option value="skip">Ignore</option>
+          </select>
+        </label>
+        <label>Ignore stubs shorter than <output id="spurOut"></output>
+          <input type="range" id="spur" min="0" max="60" step="1">
+        </label>
+        <button type="button" id="spurAuto" class="link">reset to auto</button>
+      </section>
+
+      <section>
+        <h2>2. Size</h2>
+        <div class="row">
+          <label>Width (mm) <input type="number" id="widthMm" min="10" step="1"></label>
+          <label>Height (mm) <input type="number" id="heightMm" min="10" step="1"></label>
+        </div>
+        <input type="range" id="sizeSlider" min="50" max="2000" step="5" aria-label="Height in mm">
+      </section>
+
+      <section>
+        <h2>3. Start (power inlet)</h2>
+        <label>Start point
+          <select id="startMode">
+            <option value="lowest">Lowest point</option>
+            <option value="cheapest">Least retracing in the bottom band</option>
+            <option value="manual">Click on a line</option>
+          </select>
+        </label>
+        <label id="bandRow">Bottom band <output id="bandOut"></output>
+          <input type="range" id="bandPct" min="1" max="30" step="1">
+        </label>
+      </section>
+
+      <section>
+        <h2>Canvas click does</h2>
+        <div class="seg">
+          <label><input type="radio" name="clickMode" value="exclude" checked> Exclude / include line</label>
+          <label><input type="radio" name="clickMode" value="start"> Set start</label>
+        </div>
+        <button type="button" id="clearExcl" class="link">include all lines again</button>
+      </section>
+
+      <section class="later">
+        <h2>Rope &amp; printer <small>(used from stage 2)</small></h2>
+        <div class="row">
+          <label>Rope Ø (mm) <input type="number" id="ropeD" min="3" step="0.5"></label>
+          <label>Min. bend radius (mm) <input type="number" id="bendR" min="5" step="1"></label>
+        </div>
+        <div class="row">
+          <label>Nozzle (mm) <input type="number" id="nozzle" min="0.1" step="0.1"></label>
+          <label>Wall lines <input type="number" id="wallLines" min="1" step="1"></label>
+        </div>
+        <div class="row">
+          <label>Snap opening (% of Ø) <input type="number" id="snapPct" min="50" max="100" step="1"></label>
+          <label>Clip spacing (mm) <input type="number" id="clipSpacing" min="10" step="5"></label>
+        </div>
+        <div class="row three">
+          <label>Bed X <input type="number" id="bedX" min="50" step="1"></label>
+          <label>Bed Y <input type="number" id="bedY" min="50" step="1"></label>
+          <label>Bed Z <input type="number" id="bedZ" min="50" step="1"></label>
+        </div>
+      </section>
+    </aside>
+
+    <section id="view">
+      <div id="canvasWrap">
+        <canvas id="canvas"></canvas>
+        <div id="empty">Load a line drawing to start.</div>
+      </div>
+      <div id="player">
+        <button type="button" id="play" title="Play route animation">▶</button>
+        <input type="range" id="progress" min="0" max="1000" value="1000" aria-label="Route progress">
+        <label class="inline"><input type="checkbox" id="showImage" checked> image</label>
+        <label class="inline"><input type="checkbox" id="showArrows" checked> arrows</label>
+      </div>
+      <div id="legend">
+        <span><i class="sw line"></i>rope, single pass</span>
+        <span><i class="sw double"></i>retraced (rope runs twice)</span>
+        <span><i class="sw bridge"></i>added link between separate parts</span>
+        <span><i class="sw excl"></i>excluded</span>
+        <span><i class="dot start"></i>start</span>
+        <span><i class="dot end"></i>end</span>
+      </div>
+      <div id="stats"></div>
+    </section>
+  </main>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
