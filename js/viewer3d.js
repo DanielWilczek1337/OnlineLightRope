@@ -52,7 +52,7 @@ function resize() {
 }
 
 /** Show parts (from buildFrame) and optionally the rope path. Keeps the camera unless refit. */
-export function showFrame(frame, rope, { showRope = true, highlight = null } = {}) {
+export function showFrame(frame, rope, { showRope = true, highlight = null, grid = null } = {}) {
   if (!renderer) return;
   if (group) {
     scene.remove(group);
@@ -85,7 +85,57 @@ export function showFrame(frame, rope, { showRope = true, highlight = null } = {
     group.add(new THREE.Mesh(tube, m));
   }
   scene.add(group);
+  setGrid(grid);
   if (needsFit) { fit(); needsFit = false; }
+}
+
+// mm grid in the picture plane, just behind the frame; lines through the drawing's
+// left / bottom edge (origin) like the 2D views
+let gridObj = null, gridNote = null;
+function setGrid(opt) {
+  if (gridObj) {
+    scene.remove(gridObj);
+    gridObj.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
+    gridObj = null;
+  }
+  if (!gridNote) {
+    gridNote = document.createElement('div');
+    gridNote.className = 'gridNote';
+    host.appendChild(gridNote);
+  }
+  gridNote.style.display = opt ? '' : 'none';
+  if (!opt) return;
+  const box = new THREE.Box3();
+  for (const o of group.children) if (o.userData.name) box.expandByObject(o);
+  if (box.isEmpty()) return;
+  const size = box.getSize(new THREE.Vector3());
+  const step = [5, 10, 20, 50, 100, 200, 500, 1000].find(s => Math.max(size.x, size.y) / s <= 25) || 1000;
+  const major = step * (String(step)[0] === '5' ? 2 : 5);
+  const [ox, oy] = opt.origin;
+  const z = box.min.z - 1;
+  // range in whole major steps from the origin, with one major step of margin
+  const xa = ox + Math.floor((box.min.x - ox) / major - 1) * major, xb = ox + Math.ceil((box.max.x - ox) / major + 1) * major;
+  const ya = oy + Math.floor((box.min.y - oy) / major - 1) * major, yb = oy + Math.ceil((box.max.y - oy) / major + 1) * major;
+  const minor = [], majorPts = [], axes = [];
+  const near = (v, m) => Math.abs(Math.round(v / m) * m - v) < 1e-6;
+  for (let x = xa; x <= xb + 1e-6; x += step) {
+    const d = x - ox, arr = Math.abs(d) < 1e-6 ? axes : near(d, major) ? majorPts : minor;
+    arr.push(x, ya, z, x, yb, z);
+  }
+  for (let y = ya; y <= yb + 1e-6; y += step) {
+    const d = y - oy, arr = Math.abs(d) < 1e-6 ? axes : near(d, major) ? majorPts : minor;
+    arr.push(xa, y, z, xb, y, z);
+  }
+  gridObj = new THREE.Group();
+  for (const [pts, color] of [[minor, 0xdde1e8], [majorPts, 0xb4bccb], [axes, 0x6b7385]]) {
+    if (!pts.length) continue;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    gridObj.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color })));
+  }
+  scene.add(gridObj);
+  gridNote.textContent = `grid ${step} mm · bold lines every ${major} mm · dark lines = left / bottom edge of the drawing · `
+    + `frame ${Math.round(size.x)} × ${Math.round(size.y)} × ${Math.round(size.z)} mm`;
 }
 
 /** Point the camera at everything on the next showFrame (new drawing / size). */

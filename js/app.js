@@ -78,6 +78,7 @@ function initControls() {
   for (const k of ['nozzle', 'wallLines', 'snapPct', 'clipSpacing', 'bedX', 'bedY', 'bedZ']) bindNumber(k, k, () => { frame = null; scheduleFrame(); });
   $('zipBtn').addEventListener('click', downloadZip);
   $('showRope3d').addEventListener('change', show3d);
+  $('showGrid').addEventListener('change', () => { draw(); show3d(); });
   $('parts').addEventListener('click', e => {
     const b = e.target.closest('button[data-part]');
     if (b) { downloadPart(+b.dataset.part); return; }
@@ -259,7 +260,11 @@ let highlight = null;
 function show3d() {
   if (!frame || frame.error || settings.view !== 'frame') return;
   if (refitPending) { viewer.refit(); refitPending = false; }
-  viewer.showFrame(frame, rope, { showRope: $('showRope3d').checked, highlight });
+  const k = mmPerPx();
+  viewer.showFrame(frame, rope, {
+    showRope: $('showRope3d').checked, highlight,
+    grid: $('showGrid').checked ? { origin: [result.bbox.minX * k, -result.bbox.maxY * k] } : null,
+  });
 }
 function setHighlight(name) {
   if (name === highlight) return;
@@ -437,6 +442,10 @@ function draw() {
     ctx.globalAlpha = 0.25; ctx.drawImage(imageBitmap, 0, 0); ctx.globalAlpha = 1;
   }
   if (!result || result.error) return;
+  if ($('showGrid').checked && !result.empty) {
+    drawGrid(ctx, W, H, dpr);
+    ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * view.ox, dpr * view.oy);
+  }
 
   const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const C = {
@@ -512,6 +521,55 @@ function draw() {
     polyline(ctx, hover.pts); ctx.globalAlpha = 1;
     if (clickMode() === 'start') dot(ctx, { x: hover.x, y: hover.y }, C.start, 5 * px);
   }
+}
+
+// Grid step (mm) so lines are at least minPx screen pixels apart.
+function niceStep(pxPerMm, minPx) {
+  for (const s of [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]) if (s * pxPerMm >= minPx) return s;
+  return 5000;
+}
+
+// mm grid in screen space. Origin: left / bottom edge of the drawing, y counts upwards.
+function drawGrid(ctx, W, H, dpr) {
+  const k = mmPerPx();
+  if (!k) return;
+  const b = result.bbox;
+  const pxPerMm = view.s / k;
+  const step = niceStep(pxPerMm, 45);
+  const majorEvery = String(step)[0] === '5' ? 2 : 5;
+  const X = mm => view.ox + (b.minX + mm / k) * view.s;
+  const Y = mm => view.oy + (b.maxY - mm / k) * view.s;
+  const x0 = Math.floor(((-view.ox / view.s) - b.minX) * k / step) * step;
+  const x1 = (((W - view.ox) / view.s) - b.minX) * k;
+  const y0 = Math.floor((b.maxY - (H - view.oy) / view.s) * k / step) * step;
+  const y1 = (b.maxY + view.oy / view.s) * k;
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const line = (ax, ay, bx, by, mm) => {
+    const n = Math.round(mm / step);
+    ctx.strokeStyle = mm === 0 ? '#8a93a3' : n % majorEvery === 0 ? '#ccd2dc' : '#eceef2';
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+  };
+  ctx.lineWidth = 1;
+  for (let mm = x0; mm <= x1; mm += step) { const x = Math.round(X(mm)) + 0.5; line(x, 0, x, H, mm); }
+  for (let mm = y0; mm <= y1; mm += step) { const y = Math.round(Y(mm)) + 0.5; line(0, y, W, y, mm); }
+
+  // labels along the top and left edges
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.textBaseline = 'top';
+  const label = (txt, x, y) => {
+    const w = ctx.measureText(txt).width;
+    ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillRect(x - 2, y - 1, w + 4, 14);
+    ctx.fillStyle = '#5b6475'; ctx.fillText(txt, x, y);
+  };
+  for (let mm = x0; mm <= x1; mm += step) { const x = X(mm); if (x > 40) label(String(mm), x + 3, 4); }
+  for (let mm = y0; mm <= y1; mm += step) { const y = Y(mm); if (y > 22) label(String(mm), 4, y + 2); }
+  // scale note + drawing size, bottom right
+  const note = `grid ${step} mm · drawing ${Math.round(bboxW() * k)} × ${settings.heightMm} mm`;
+  ctx.textBaseline = 'bottom';
+  const w = ctx.measureText(note).width;
+  ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.fillRect(W - w - 12, H - 20, w + 8, 16);
+  ctx.fillStyle = '#5b6475'; ctx.fillText(note, W - w - 8, H - 5);
 }
 
 // stroke a polyline in runs of equal colour (one path per run, so no overlaps at joints)

@@ -104,7 +104,7 @@ body.view-frame #canvas { display: none; }
 body.view-frame #view3d { display: block; }
 body.view-frame #play, body.view-frame #progress, body.view-frame .flatOnly,
 body.view-frame #showImage, body.view-frame #showArrows,
-body.view-frame #player .inline:not(.frameOnly) { display: none !important; }
+body.view-frame #player .inline:not(.frameOnly):not(.allViews) { display: none !important; }
 body:not(.view-frame) .frameOnly, body:not(.view-frame) #parts { display: none !important; }
 body.view-frame .ropeOnly { display: none !important; }
 .sw.f-frame { background: linear-gradient(90deg, #3b82f6 0 33%, #10b981 33% 66%, #8b5cf6 66%); height: 8px; }
@@ -126,3 +126,7 @@ body.view-frame #canvasWrap { min-height: 45vh; }
 #parts tr:hover td { background: #eef3fc; }
 #parts button { border: none; background: none; color: var(--accent); cursor: pointer; font: inherit; padding: 0; }
 .sw.f-rope { background: #ffe27a; height: 8px; border: 1px solid #e0b000; }
+.gridNote {
+  position: absolute; right: 8px; bottom: 6px; padding: 2px 6px; border-radius: 4px;
+  background: rgba(255,255,255,.9); color: #5b6475; font-size: 11px; pointer-events: none;
+}
