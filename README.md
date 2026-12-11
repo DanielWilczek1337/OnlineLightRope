@@ -10,6 +10,8 @@ Everything runs in the browser (static site, no server, your images never leave 
 2. **Bend radius** *(next)*: smooth the route so no curve is tighter than the rope's minimum bend radius.
 3. **STL export**: a freestanding frame with a thin backbone and snap clips along the route,
    sized for the rope diameter, nozzle/wall settings and split to fit the print bed.
+   Link sections (where the rope crosses between separate parts of the drawing) get an
+   opaque sleeve so they stay dark. Retraced sections get a deeper channel for two stacked strands.
 
 ## How stage 1 works
 
