@@ -1,0 +1,537 @@
+// Stage 3: printable frame parts from the stage-2 rope path.
+//
+// World coordinates (mm): X right, Y up (image y flipped), Z depth (front +).
+// The frame lies in the picture plane (Z = 0). Every part is a set of
+// overlapping closed shells (slicers merge them), built by sweeping 2D
+// cross-sections along the path. Cross-section axes: σ = sideways in the
+// picture plane (s = Z × tangent), ν = up axis (v, = Z for the main frame).
+//
+// Parts
+//  - frame pieces: a rib beside the rope (rope stays visible front and back)
+//    plus snap clips every few cm; links between separate drawing parts get a
+//    closed channel (stays dark). Printed flat (Z up). Cut into bed-sized
+//    pieces only at straight, isolated spots.
+//  - ears: one per line end, holding the depth loop. Printed flat on their side.
+//  - joint sleeves: U-channels sliding over the rib at every cut / ear joint.
+//  - stand: base plate with a cradle at the lowest point (power inlet).
+
+import { newMesh, append, sweep, box, cross, unit, sub, fitRatio } from './mesh.js';
+
+const K_BRIDGE = 2, K_BULB = 3;
+const L_BACK = 2, L_LOOP = 3;
+
+export function buildFrame(rope, o) {
+  const ropeD = rope.ropeD, r = ropeD / 2, h = rope.h;
+  const c = 0.25;                                 // clearance around the rope
+  const w = Math.max(o.nozzle * o.wallLines, 2 * o.nozzle); // wall thickness
+  const ri = r + c, ro = ri + w;
+  const ribW = Math.max(4, 3 * w);
+  const H2 = ropeD + c + w;                       // half height of the rib (fits two stacked ropes)
+  const a = Math.max(0.3, Math.min(0.98, o.snapPct / 100)) * r; // half slot opening
+  const clipLen = Math.max(6, 4 * w);
+  const sleeveLen = 40, sleeveW = Math.max(1.6, 2 * w), cs = 0.25;
+  const neckLen = sleeveLen / 2 + 8;
+  const bed = o.bed;
+
+  const N = rope.xs.length;
+  const P = i => [rope.xs[i], -rope.ys[i], rope.zs[i]];   // rope point (world)
+  const Pxy = i => [rope.xs[i], -rope.ys[i], 0];          // projected onto the picture plane
+
+  // ---- profiles ----
+  const ribProfile = [[-(ri + ribW), -H2], [-ri, -H2], [-ri, H2], [-(ri + ribW), H2]];
+  const clipSingle = clipProfile(ri, w, 0, 0, a, H2, -(ri + ribW));
+  const clipStacked = clipProfile(ri, w, h, 0, a, H2, -(ri + ribW));
+  const sleeveProfile = (() => {
+    const b0 = -(ri + ribW) - cs - sleeveW, T = H2 + cs + sleeveW, s1 = -ri - 0.5, in0 = -(ri + ribW) - cs, inH = H2 + cs;
+    return [[b0, -T], [s1, -T], [s1, -inH], [in0, -inH], [in0, inH], [s1, inH], [s1, T], [b0, T]];
+  })();
+  const clipTop = Math.max(...clipStacked.map(p => p[1]));
+
+  // ---- which rope points belong to what ----
+  // depth loops -> ears; the last neckLen of the front strand before each loop is the ear's neck
+  const role = new Array(N).fill('main');
+  const loops = [];
+  for (let i = 0; i < N; i++) {
+    if (rope.layers[i] === L_LOOP) {
+      let j = i; while (j + 1 < N && rope.layers[j + 1] === L_LOOP) j++;
+      loops.push({ b0: i, b1: j });
+      i = j;
+    }
+  }
+  for (const lp of loops) {
+    for (let i = lp.b0; i <= lp.b1; i++) role[i] = 'ear';
+    let acc = 0, k = lp.b0 - 1;
+    while (k > 0 && acc < neckLen && rope.layers[k] !== L_BACK && rope.layers[k] !== L_LOOP) {
+      role[k] = 'neck'; acc += dist(Pxy(k), Pxy(k + 1)); k--;
+    }
+    lp.n0 = k + 1;
+  }
+  for (let i = 0; i < N; i++) if (role[i] === 'main' && rope.layers[i] === L_BACK) role[i] = 'skip';
+
+  // main chains: runs of consecutive 'main' points
+  const chains = [];
+  for (let i = 0; i < N; i++) {
+    if (role[i] !== 'main') continue;
+    let j = i; while (j + 1 < N && role[j + 1] === 'main') j++;
+    if (j > i) chains.push(makeChain(i, j));
+    i = j;
+  }
+  function makeChain(i0, i1) {
+    const idx = [], pts = [], cum = [0];
+    for (let i = i0; i <= i1; i++) { idx.push(i); pts.push(Pxy(i)); }
+    for (let k = 1; k < pts.length; k++) cum.push(cum[k - 1] + dist(pts[k], pts[k - 1]));
+    return { idx, pts, cum, length: cum[cum.length - 1] };
+  }
+
+  // ---- splitting into bed-sized pieces ----
+  const nodes = []; // { chain, k }
+  chains.forEach((ch, ci) => ch.pts.forEach((_, k) => { ch.node = ch.node || []; ch.node[k] = nodes.length; nodes.push({ ci, k }); }));
+  // Footprint beside the rope: the rib side (-σ) reaches ri + ribW, the open
+  // side (+σ) reaches ro (clip lips). A joint sleeve adds cs + sleeveW on the rib side.
+  const ext = { rib: ri + ribW, open: ro, sleeve: ri + ribW + cs + sleeveW };
+  const near = spatialPairs(chains, nodes, ext.sleeve + ext.rib + 1.5,
+    (ch, k) => chainFrame(ch, k).s);
+  const links = [];
+  const linkedNode = new Uint8Array(nodes.length);  // frame touches another part of the frame here
+  const crowded = new Uint8Array(nodes.length);     // no room for a joint sleeve here
+  for (const pr of near) {
+    const eA = pr.sideA < 0 ? ext.rib : ext.open, eB = pr.sideB < 0 ? ext.rib : ext.open;
+    if (pr.d < eA + eB + 1) { links.push([pr.p, pr.q]); linkedNode[pr.p] = 1; linkedNode[pr.q] = 1; }
+    if (pr.d < (pr.sideA < 0 ? ext.sleeve : ext.open) + eB + 1) crowded[pr.p] = 1;
+    if (pr.d < (pr.sideB < 0 ? ext.sleeve : ext.open) + eA + 1) crowded[pr.q] = 1;
+  }
+
+  // candidate cuts: straight, isolated, level, away from chain ends and links
+  const candidates = [];
+  chains.forEach((ch, ci) => {
+    for (let k = 1; k < ch.pts.length - 1; k++) {
+      const u = ch.cum[k];
+      if (u < sleeveLen || ch.length - u < sleeveLen) continue;
+      if (!cutOk(ch, k)) continue;
+      candidates.push({ ci, k });
+    }
+  });
+  function cutOk(ch, k) {
+    const u = ch.cum[k], half = sleeveLen / 2 + 4;
+    let lo = k, hi = k;
+    while (lo > 0 && u - ch.cum[lo] < half) lo--;
+    while (hi < ch.pts.length - 1 && ch.cum[hi] - u < half) hi++;
+    for (let m = lo; m <= hi; m++) {
+      if (crowded[ch.node[m]] || rope.kinds[ch.idx[m]] === K_BRIDGE) return false;
+    }
+    // the sleeve is pushed on sideways, so gentle curves are fine (bend radius >= ~40 mm)
+    const A = ch.pts[lo], B = ch.pts[hi], d = unit(sub(B, A));
+    const span = dist(A, B), maxDev = (span * span) / 320 + 0.3;
+    for (let m = lo; m <= hi; m++) {
+      const v = sub(ch.pts[m], A), along = v[0] * d[0] + v[1] * d[1];
+      if (Math.hypot(v[0] - along * d[0], v[1] - along * d[1]) > maxDev) return false;
+    }
+    return true;
+  }
+  function levelOk(gi) {
+    const z = Math.abs(rope.zs[gi]);
+    return rope.layers[gi] === 0 ? z < 0.6 : Math.abs(z - h) < 0.6;
+  }
+
+  const margin = ri + ribW;
+  const cuts = new Set(); // node id k: cut between node k and k+1 of the same chain
+  const comps = () => components(nodes.length, chains, links, cuts);
+  const ratioOf = members => fitRatio(members.map(n => chains[nodes[n].ci].pts[nodes[n].k]), margin, bed);
+  const oversized = [];
+  // Split oversized parts along straight lines: every rib crossing the line is
+  // cut at the nearest straight, isolated spot. Try several angles/positions
+  // and keep the line whose largest resulting part is smallest.
+  const candByChain = chains.map(() => []);
+  for (const cd of candidates) candByChain[cd.ci].push(cd.k);
+  for (let guard = 0; guard < 60; guard++) {
+    const groups = comps();
+    const bad = groups.map(g => ({ g, ratio: ratioOf(g) })).filter(x => x.ratio > 1)
+      .sort((p, q) => q.ratio - p.ratio).find(x => !oversized.includes(x.g[0]));
+    if (!bad) break;
+    const inGroup = new Uint8Array(nodes.length);
+    for (const n of bad.g) inGroup[n] = 1;
+    const pts = bad.g.map(n => chains[nodes[n].ci].pts[nodes[n].k]);
+    let best = null;
+    for (let deg = 0; deg < 180; deg += 10) {
+      const d = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
+      const proj = p => p[0] * d[0] + p[1] * d[1];
+      let lo = Infinity, hi = -Infinity;
+      for (const p of pts) { const v = proj(p); lo = Math.min(lo, v); hi = Math.max(hi, v); }
+      for (let f = 0.15; f <= 0.85 + 1e-9; f += 0.05) {
+        const cLine = lo + (hi - lo) * f;
+        const add = new Set();
+        let ok = true;
+        chains.forEach((ch, ci) => {
+          if (!ok) return;
+          for (let k = 0; k + 1 < ch.pts.length && ok; k++) {
+            const na = ch.node[k], nb = ch.node[k + 1];
+            if (!inGroup[na] || !inGroup[nb] || cuts.has(na)) continue;
+            if ((proj(ch.pts[k]) - cLine) * (proj(ch.pts[k + 1]) - cLine) > 0) continue;
+            // nearest cut candidate on this chain within 60 mm
+            let bk = -1, bd = 150;
+            for (const ck of candByChain[ci]) {
+              const dd = Math.abs(ch.cum[ck] - ch.cum[k]);
+              if (dd < bd && !tooClose(ch, ck)) { bd = dd; bk = ck; }
+            }
+            if (bk < 0) ok = false; else add.add(ch.node[bk]);
+          }
+        });
+        if (!ok || !add.size) continue;
+        for (const nid of add) cuts.add(nid);
+        const sub = components(nodes.length, chains, links, cuts, bad.g);
+        for (const nid of add) cuts.delete(nid);
+        if (sub.length < 2) continue;
+        const worst = Math.max(...sub.map(ratioOf));
+        if (worst >= bad.ratio - 1e-3) continue;
+        const score = worst + add.size * 0.01;
+        if (!best || score < best.score) best = { score, add };
+      }
+    }
+    if (!best) {
+      // fallback: any single cut spot that splits off something useful
+      for (const cd of candidates) {
+        const nid = chains[cd.ci].node[cd.k];
+        if (!inGroup[nid] || cuts.has(nid) || tooClose(chains[cd.ci], cd.k)) continue;
+        cuts.add(nid);
+        const sub = components(nodes.length, chains, links, cuts, bad.g);
+        cuts.delete(nid);
+        if (sub.length < 2) continue;
+        const worst = Math.max(...sub.map(ratioOf));
+        if (worst >= bad.ratio - 1e-3) continue;
+        if (!best || worst < best.score) best = { score: worst, add: new Set([nid]) };
+      }
+    }
+    if (!best) {
+      // closed loops need two cuts at once
+      const own = candidates.filter(cd => inGroup[chains[cd.ci].node[cd.k]] && !tooClose(chains[cd.ci], cd.k)).slice(0, 60);
+      for (let i = 0; i < own.length; i++) for (let j = i + 1; j < own.length; j++) {
+        const A = own[i], B = own[j];
+        if (A.ci === B.ci && Math.abs(chains[A.ci].cum[A.k] - chains[B.ci].cum[B.k]) < sleeveLen + 10) continue;
+        const add = new Set([chains[A.ci].node[A.k], chains[B.ci].node[B.k]]);
+        for (const nid of add) cuts.add(nid);
+        const sub = components(nodes.length, chains, links, cuts, bad.g);
+        for (const nid of add) cuts.delete(nid);
+        if (sub.length < 2) continue;
+        const worst = Math.max(...sub.map(ratioOf));
+        if (worst >= bad.ratio - 1e-3) continue;
+        if (!best || worst < best.score) best = { score: worst, add };
+      }
+    }
+    if (!best) { oversized.push(bad.g[0]); continue; }
+    for (const nid of best.add) cuts.add(nid);
+  }
+  // a cut must be at least one sleeve length away from other cuts and chain ends
+  function tooClose(ch, ck) {
+    for (let k = 0; k < ch.pts.length; k++) {
+      if (cuts.has(ch.node[k]) && Math.abs(ch.cum[k] - ch.cum[ck]) < sleeveLen + 10) return true;
+    }
+    return false;
+  }
+  const groups = comps();
+  const pieceOf = new Int32Array(nodes.length);
+  groups.forEach((g, gi) => g.forEach(n => { pieceOf[n] = gi; }));
+
+  // ---- frame pieces ----
+  const pieces = groups.map((g, gi) => ({ name: `frame-${String(gi + 1).padStart(2, '0')}`, kind: 'frame', mesh: newMesh(), down: [0, 0, -1], oversized: ratioOf(g) > 1 }));
+  const sleeves = [];
+  let clipCount = 0;
+
+  chains.forEach((ch, ci) => {
+    // split the chain at its cuts
+    const segs = [];
+    let start = 0;
+    for (let k = 0; k < ch.pts.length - 1; k++) {
+      if (cuts.has(ch.node[k])) { segs.push([start, k]); start = k; }
+    }
+    segs.push([start, ch.pts.length - 1]);
+    for (const [k0, k1] of segs) {
+      const piece = pieces[pieceOf[ch.node[Math.min(k1, k0 + 1)]]];
+      const frames = [];
+      for (let k = k0; k <= k1; k++) frames.push(chainFrame(ch, k));
+      append(piece.mesh, sweep(frames, ribProfile));
+    }
+    // joint sleeves at cuts
+    for (let k = 0; k < ch.pts.length; k++) {
+      if (!cuts.has(ch.node[k])) continue;
+      sleeves.push(sleeveAt(ch, ch.cum[k]));
+    }
+    // dark channel along links
+    for (let k = 0; k < ch.pts.length; k++) {
+      if (rope.kinds[ch.idx[k]] !== K_BRIDGE) continue;
+      let e = k; while (e + 1 < ch.pts.length && rope.kinds[ch.idx[e + 1]] === K_BRIDGE) e++;
+      const k0 = Math.max(0, k - 1), k1 = Math.min(ch.pts.length - 1, e + 1);
+      const stacked = rope.layers[ch.idx[k]] === 1;
+      const frames = [];
+      for (let m = k0; m <= k1; m++) frames.push(chainFrame(ch, m));
+      append(pieces[pieceOf[ch.node[k]]].mesh, sweep(frames, stacked ? clipStacked : clipSingle));
+      k = e;
+    }
+    // clips
+    const blocked = []; // arc ranges where no clip may go (sleeves)
+    for (let k = 0; k < ch.pts.length; k++) if (cuts.has(ch.node[k])) blocked.push([ch.cum[k] - sleeveLen / 2 - 3, ch.cum[k] + sleeveLen / 2 + 3]);
+    // chain ends next to an ear: the joint sleeve covers the end
+    const endsAtEar = loops.some(lp => lp.n0 === ch.idx[ch.idx.length - 1] + 1);
+    if (endsAtEar) blocked.push([ch.length - sleeveLen / 2 - 3, ch.length + 1]);
+    for (let u = o.clipSpacing / 2; u < ch.length - 8; u += o.clipSpacing) {
+      let placed = false;
+      for (let shift = 0; shift <= o.clipSpacing / 2 && !placed; shift += 2) {
+        for (const sgn of shift ? [1, -1] : [1]) {
+          const uu = u + sgn * shift;
+          if (uu < 8 || uu > ch.length - 8) continue;
+          if (blocked.some(([b0, b1]) => uu + clipLen / 2 > b0 && uu - clipLen / 2 < b1)) continue;
+          const k = nearestK(ch, uu);
+          const gi = ch.idx[k];
+          if (rope.kinds[gi] === K_BRIDGE || !levelOk(gi)) continue;
+          const stacked = rope.layers[gi] === 1;
+          const prof = stacked ? clipStacked : clipProfile(ri, w, 0, rope.zs[gi], a, H2, -(ri + ribW));
+          const frames = [];
+          for (let t = -clipLen / 2; t <= clipLen / 2 + 1e-9; t += clipLen / 2) frames.push(frameAtArc(ch, uu + t));
+          append(pieces[pieceOf[ch.node[k]]].mesh, sweep(frames, prof));
+          clipCount++;
+          placed = true; break;
+        }
+      }
+    }
+  });
+
+  // ---- ears ----
+  const ears = loops.map((lp, ei) => {
+    const mesh = newMesh();
+    const neck = [];
+    for (let i = lp.n0; i < lp.b0; i++) neck.push(i);
+    const first = neck.length ? neck[0] : lp.b0, lastNeck = neck.length ? neck[neck.length - 1] : lp.b0;
+    const u = unit(sub(Pxy(Math.min(lastNeck + 1, N - 1)), Pxy(Math.max(first - 1, 0))));
+    const sLine = unit(cross([0, 0, 1], u));
+    const frames = [];
+    for (const i of neck) frames.push(planeFrame(i));
+    for (let i = lp.b0; i <= lp.b1; i++) {
+      const t = unit(sub(P(Math.min(i + 1, N - 1)), P(Math.max(i - 1, 0))));
+      const tt = unit(sub(t, scale(sLine, dot3(t, sLine))));
+      frames.push({ o: P(i), s: sLine, v: unit(cross(tt, sLine)) });
+    }
+    append(mesh, sweep(frames, ribProfile));
+    // clips along the loop
+    const bulbFrames = frames.slice(neck.length);
+    let acc = 0;
+    for (let k = 1; k < bulbFrames.length; k++) {
+      acc += dist(bulbFrames[k].o, bulbFrames[k - 1].o);
+      if (acc >= o.clipSpacing / 2 && k > 1 && k < bulbFrames.length - 2) {
+        append(mesh, sweep([bulbFrames[k - 1], bulbFrames[k], bulbFrames[k + 1]], clipSingle));
+        clipCount++;
+        acc = -o.clipSpacing / 2;
+      }
+    }
+    // joint sleeve between the main frame and this ear
+    const joint = jointAt(first);
+    if (joint) sleeves.push(joint);
+    return { name: `ear-${String(ei + 1).padStart(2, '0')}`, kind: 'ear', mesh, down: scale(sLine, -1) };
+  });
+
+  // ---- stand ----
+  const stand = buildStand();
+
+  sleeves.forEach((s, i) => { s.name = `sleeve-${String(i + 1).padStart(2, '0')}`; });
+  const parts = [...pieces, ...ears, ...sleeves.filter(Boolean), ...(stand ? [stand] : [])];
+  return {
+    parts,
+    stats: {
+      pieces: pieces.length, ears: ears.length, sleeves: sleeves.length, clips: clipCount,
+      cuts: cuts.size, height: 2 * H2, wall: w, ribW, clipTop,
+    },
+  };
+
+  // ---------- helpers using the closure ----------
+
+  function planeFrame(i) {
+    const t = unit(sub(Pxy(Math.min(i + 1, N - 1)), Pxy(Math.max(i - 1, 0))));
+    return { o: Pxy(i), s: unit(cross([0, 0, 1], t)), v: [0, 0, 1] };
+  }
+  function chainFrame(ch, k) {
+    const t = unit(sub(ch.pts[Math.min(k + 1, ch.pts.length - 1)], ch.pts[Math.max(k - 1, 0)]));
+    return { o: ch.pts[k], s: unit(cross([0, 0, 1], t)), v: [0, 0, 1] };
+  }
+  function frameAtArc(ch, u) {
+    u = Math.max(0, Math.min(ch.length, u));
+    let k = 1; while (k < ch.pts.length - 1 && ch.cum[k] < u) k++;
+    const f = (u - ch.cum[k - 1]) / (ch.cum[k] - ch.cum[k - 1] || 1);
+    const p = ch.pts[k - 1].map((v, d) => v + (ch.pts[k][d] - v) * f);
+    const t = unit(sub(ch.pts[k], ch.pts[k - 1]));
+    return { o: p, s: unit(cross([0, 0, 1], t)), v: [0, 0, 1] };
+  }
+  function nearestK(ch, u) {
+    let k = 0; while (k < ch.pts.length - 1 && ch.cum[k] < u) k++;
+    return k;
+  }
+  function sleeveAt(ch, u) {
+    const frames = [];
+    for (let t = -sleeveLen / 2; t <= sleeveLen / 2 + 1e-9; t += sleeveLen / 8) frames.push(frameAtArc(ch, u + t));
+    const mesh = sweep(frames, sleeveProfile);
+    return { kind: 'sleeve', mesh, down: scale(frames[4].s, -1) };
+  }
+  // sleeve around global rope index gi, built from the projected path around it
+  function jointAt(gi) {
+    const pts = [];
+    let i0 = gi, acc = 0;
+    while (i0 > 0 && acc < sleeveLen / 2 + 2 && role[i0 - 1] !== 'skip' && rope.layers[i0 - 1] !== L_LOOP) { acc += dist(Pxy(i0), Pxy(i0 - 1)); i0--; }
+    let i1 = gi; acc = 0;
+    while (i1 < N - 1 && acc < sleeveLen / 2 + 2 && rope.layers[i1 + 1] !== L_LOOP) { acc += dist(Pxy(i1), Pxy(i1 + 1)); i1++; }
+    for (let i = i0; i <= i1; i++) pts.push(Pxy(i));
+    if (pts.length < 3) return null;
+    const ch = makeChainFromPts(pts);
+    const uJ = ch.cum[gi - i0];
+    return sleeveAt(ch, Math.max(sleeveLen / 2, Math.min(ch.length - sleeveLen / 2, uJ)));
+  }
+  function makeChainFromPts(pts) {
+    const cum = [0];
+    for (let k = 1; k < pts.length; k++) cum.push(cum[k - 1] + dist(pts[k], pts[k - 1]));
+    return { pts, cum, length: cum[cum.length - 1] };
+  }
+
+  function buildStand() {
+    let low = null;
+    chains.forEach(ch => ch.pts.forEach((p, k) => { if (!low || p[1] < low.p[1]) low = { p, ch, k }; }));
+    if (!low) return null;
+    const f = chainFrame(low.ch, low.k);
+    const bottom = low.p[1] + Math.min(-(ri + ribW) * f.s[1], ro * f.s[1]) - 0.3; // lowest frame point (Y) minus clearance
+    const zin = Math.max(H2, clipTop) + 0.4, wall = 3, wallH = 15, base = 3, plateT = 4;
+    // overall drawing size for the plate
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    chains.forEach(ch => ch.pts.forEach(p => { minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]); minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); }));
+    const plateW = clamp(0.5 * (maxX - minX), 100, Math.max(bed[0], bed[1]) - 10);
+    const plateD = clamp(0.3 * (maxY - minY), 100, Math.min(bed[0], bed[1]) - 10);
+    const x = low.p[0], L = 50;
+    const m = newMesh();
+    append(m, box([x - L / 2, bottom - base, -zin - wall], [x + L / 2, bottom, zin + wall]));        // cradle floor
+    append(m, box([x - L / 2, bottom, zin], [x + L / 2, bottom + wallH, zin + wall]));               // front cheek
+    append(m, box([x - L / 2, bottom, -zin - wall], [x + L / 2, bottom + wallH, -zin]));             // back cheek
+    append(m, box([x - plateW / 2, bottom - base - plateT, -plateD / 2], [x + plateW / 2, bottom - base, plateD / 2])); // base plate
+    return { name: 'stand', kind: 'stand', mesh: m, down: [0, -1, 0] };
+  }
+}
+
+// ---------- cross-section: snap clip ----------
+
+/**
+ * C-shaped clip around one rope (e = 0) or two ropes stacked along ν (e = rope
+ * radius), centred at ν = cz, opening towards +σ with a 45° lead-in. The
+ * cavity has a pointed (teardrop) roof and the lip undersides are 45°, so it
+ * prints without supports with ν up. Bottom flush with the rib (ν = -H2),
+ * back merged into the rib (σ = sL).
+ */
+function clipProfile(ri, w, e, cz, a, H2, sL) {
+  const ro = ri + w, top = cz + e, bot = cz - e;
+  const cav = [];
+  const put = p => { const q = cav[cav.length - 1]; if (!q || Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-6) cav.push(p); };
+  const arc = (cy, a0, a1, steps) => { for (let j = 0; j <= steps; j++) { const t = a0 + ((a1 - a0) * j) / steps; put([ri * Math.cos(t), cy + ri * Math.sin(t)]); } };
+  put([ri, cz]);
+  put([ri, top]);
+  arc(top, 0, Math.PI / 4, 4);
+  put([0, top + ri * Math.SQRT2]);
+  arc(top, (3 * Math.PI) / 4, Math.PI, 4);
+  put([-ri, bot]);
+  arc(bot, Math.PI, 2 * Math.PI, 16);
+  put([ri, bot]);
+  if (Math.hypot(cav[cav.length - 1][0] - cav[0][0], cav[cav.length - 1][1] - cav[0][1]) < 1e-6) cav.pop();
+  // clockwise, starting at (ri, cz)
+  const cw = [cav[0], ...cav.slice(1).reverse()];
+  const n = cw.length;
+  const crossAt = (from, level, wantRight) => {
+    for (let j = from; j < from + n; j++) {
+      const p = cw[j % n], q = cw[(j + 1) % n];
+      if ((p[1] - level) * (q[1] - level) <= 0 && p[1] !== q[1]) {
+        const f = (level - p[1]) / (q[1] - p[1]);
+        const x = p[0] + (q[0] - p[0]) * f;
+        if (!wantRight || x > 0) return { j, pt: [x, level] };
+      }
+    }
+    return null;
+  };
+  const B = crossAt(0, cz - a, true);
+  const T = crossAt(B.j + 1, cz + a, true);
+  const inner = [B.pt];
+  for (let j = B.j + 1; j <= (T.j < B.j ? T.j + n : T.j); j++) inner.push(cw[j % n]);
+  inner.push(T.pt);
+
+  const vTo = cz + a + (ro - T.pt[0]);
+  let vBo = cz - a - (ro - B.pt[0]);
+  vBo = Math.max(vBo, -H2 + w);
+  // flat top just above the cavity's pointed roof and the upper lip
+  const vTop = Math.max(vTo + w, top + ri * Math.SQRT2 + w);
+  return [[ro, vTo], [ro, vTop], [sL, vTop], [sL, -H2], [ro, -H2], [ro, vBo], ...inner];
+}
+
+// ---------- graph helpers ----------
+
+/**
+ * Pairs of path points closer than d that are not just neighbours along the
+ * same rib. sideA: on which side of A (sign along A's lateral axis s) B lies.
+ */
+function spatialPairs(chains, nodes, d, lateral) {
+  const S = nodes.map(nd => lateral(chains[nd.ci], nd.k));
+  const raw = spatialLinks(chains, nodes, d);
+  return raw.map(([p, q]) => {
+    const a = chains[nodes[p].ci].pts[nodes[p].k], b = chains[nodes[q].ci].pts[nodes[q].k];
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    return {
+      p, q, d: Math.hypot(dx, dy),
+      sideA: dx * S[p][0] + dy * S[p][1], sideB: -(dx * S[q][0] + dy * S[q][1]),
+    };
+  });
+}
+
+function spatialLinks(chains, nodes, d) {
+  const grid = new Map();
+  const key = (x, y) => Math.floor(x / d) + ',' + Math.floor(y / d);
+  nodes.forEach((nd, id) => {
+    const p = chains[nd.ci].pts[nd.k];
+    const kk = key(p[0], p[1]);
+    if (!grid.has(kk)) grid.set(kk, []);
+    grid.get(kk).push(id);
+  });
+  const links = [];
+  nodes.forEach((nd, id) => {
+    const ch = chains[nd.ci], p = ch.pts[nd.k];
+    const cx = Math.floor(p[0] / d), cy = Math.floor(p[1] / d);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+      for (const j of grid.get((cx + a) + ',' + (cy + b)) || []) {
+        if (j <= id) continue;
+        const nj = nodes[j], q = chains[nj.ci].pts[nj.k];
+        if (Math.hypot(p[0] - q[0], p[1] - q[1]) >= d) continue;
+        if (nj.ci === nd.ci && Math.abs(ch.cum[nj.k] - ch.cum[nd.k]) < 1.5 * d) continue; // just neighbours along the rib
+        links.push([id, j]);
+      }
+    }
+  });
+  return links;
+}
+
+/** Connected parts: rib continuity (except at cuts) + spatial contacts. Optionally restricted to a node subset. */
+function components(n, chains, links, cuts, subset) {
+  const parent = new Int32Array(n).map((_, i) => i);
+  const find = x => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+  const join = (x, y) => { x = find(x); y = find(y); if (x !== y) parent[x] = y; };
+  const inSet = subset ? new Uint8Array(n) : null;
+  if (subset) for (const s of subset) inSet[s] = 1;
+  for (const ch of chains) {
+    for (let k = 0; k + 1 < ch.node.length; k++) {
+      const a = ch.node[k], b = ch.node[k + 1];
+      if (cuts.has(a)) continue;
+      if (inSet && !(inSet[a] && inSet[b])) continue;
+      join(a, b);
+    }
+  }
+  for (const [p, q] of links) if (!inSet || (inSet[p] && inSet[q])) join(p, q);
+  const groups = new Map();
+  for (let i = 0; i < n; i++) {
+    if (inSet && !inSet[i]) continue;
+    const r = find(i);
+    if (!groups.has(r)) groups.set(r, []);
+    groups.get(r).push(i);
+  }
+  return [...groups.values()];
+}
+
+function dist(p, q) { return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); }
+function scale(v, k) { return [v[0] * k, v[1] * k, v[2] * k]; }
+function dot3(p, q) { return p[0] * q[0] + p[1] * q[1] + p[2] * q[2]; }
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }

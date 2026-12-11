@@ -1,6 +1,9 @@
 import { analyse } from './pipeline.js';
 import { nearestEdgePoint } from './graph.js';
 import { smoothRoute, KIND } from './smooth.js';
+import { buildFrame } from './frame.js';
+import { layFlat, toSTL, zip } from './mesh.js';
+import * as viewer from './viewer3d.js';
 
 const $ = id => document.getElementById(id);
 const MAX_SIDE = 1200; // working resolution cap (px)
@@ -20,6 +23,8 @@ let imageData = null, imageBitmap = null;
 let excludePts = [], startPt = null;
 let result = null; // stage 1
 let rope = null;   // stage 2
+let frame = null;  // stage 3
+let refitPending = true;
 
 // ---------- controls ----------
 function bindNumber(id, key, onChange) {
@@ -70,14 +75,25 @@ function initControls() {
   // rope (stage 2) + printer (stage 3)
   bindNumber('ropeD', 'ropeD', scheduleRope);
   bindNumber('bendR', 'bendR', scheduleRope);
-  for (const k of ['nozzle', 'wallLines', 'snapPct', 'clipSpacing', 'bedX', 'bedY', 'bedZ']) bindNumber(k, k);
+  for (const k of ['nozzle', 'wallLines', 'snapPct', 'clipSpacing', 'bedX', 'bedY', 'bedZ']) bindNumber(k, k, () => { frame = null; scheduleFrame(); });
+  $('zipBtn').addEventListener('click', downloadZip);
+  $('showRope3d').addEventListener('change', show3d);
+  $('parts').addEventListener('click', e => {
+    const b = e.target.closest('button[data-part]');
+    if (b) { downloadPart(+b.dataset.part); return; }
+    const tr = e.target.closest('tr[data-name]');
+    if (tr) viewer.focusPart(tr.dataset.name);
+  });
+  $('fitAll').addEventListener('click', () => viewer.focusPart(null));
+  $('parts').addEventListener('mouseover', e => { const tr = e.target.closest('tr[data-name]'); setHighlight(tr ? tr.dataset.name : null); });
+  $('parts').addEventListener('mouseleave', () => setHighlight(null));
 
   // view
   for (const r of document.querySelectorAll('input[name=view]')) {
     r.checked = r.value === settings.view;
     r.addEventListener('change', () => { settings.view = r.value; save(); applyView(); });
   }
-  document.body.classList.toggle('view-route', settings.view === 'route');
+  setBodyView();
 
   // player
   $('play').addEventListener('click', togglePlay);
@@ -113,9 +129,14 @@ function updateSpurLabel() {
   $('spur').value = v;
   $('spurOut').textContent = v + ' px' + (settings.spurPx == null ? ' (auto)' : '');
 }
-function applyView() {
+function setBodyView() {
   document.body.classList.toggle('view-route', settings.view === 'route');
+  document.body.classList.toggle('view-frame', settings.view === 'frame');
+}
+function applyView() {
+  setBodyView();
   buildRoutePath(); renderStats(); draw();
+  ensureFrame();
 }
 
 const bboxW = () => Math.max(1, result.bbox.maxX - result.bbox.minX);
@@ -123,6 +144,7 @@ const bboxH = () => Math.max(1, result.bbox.maxY - result.bbox.minY);
 function setHeight(hmm) {
   if (!(hmm > 0)) return;
   settings.heightMm = Math.round(hmm); save();
+  refitPending = true;
   updateSizeFields(); renderStats();
   scheduleRope();
 }
@@ -153,7 +175,7 @@ async function loadImage(bmp) {
   ctx.drawImage(bmp, 0, 0, w, h);
   imageData = ctx.getImageData(0, 0, w, h);
   imageBitmap = await createImageBitmap(c);
-  excludePts = []; startPt = null;
+  excludePts = []; startPt = null; refitPending = true;
   if (settings.startMode === 'manual') { settings.startMode = 'lowest'; $('startMode').value = 'lowest'; save(); }
   $('empty').style.display = 'none';
   recompute();
@@ -162,7 +184,9 @@ async function loadImage(bmp) {
 // ---------- compute ----------
 let recomputeTimer = 0, ropeTimer = 0;
 function scheduleRecompute() { clearTimeout(recomputeTimer); recomputeTimer = setTimeout(recompute, 120); }
-function scheduleRope() { clearTimeout(ropeTimer); ropeTimer = setTimeout(() => { computeRope(); buildRoutePath(); renderStats(); draw(); }, 120); }
+function scheduleRope() { clearTimeout(ropeTimer); ropeTimer = setTimeout(() => { computeRope(); buildRoutePath(); renderStats(); draw(); ensureFrame(); }, 120); }
+let frameTimer = 0;
+function scheduleFrame() { clearTimeout(frameTimer); frameTimer = setTimeout(ensureFrame, 150); }
 
 function recompute() {
   if (!imageData) return;
@@ -182,10 +206,11 @@ function recompute() {
   updateSpurLabel(); updateSizeFields(); renderStats();
   $('progress').value = 1000;
   draw();
+  ensureFrame();
 }
 
 function computeRope() {
-  rope = null;
+  rope = null; frame = null;
   if (!result || result.error || result.empty) return;
   const t0 = performance.now();
   try {
@@ -196,6 +221,105 @@ function computeRope() {
     rope = { error: err.message };
   }
   window.__lightrope = { result, rope }; // for debugging in the console
+}
+
+// ---------- stage 3: frame ----------
+const bed = () => [settings.bedX, settings.bedY, settings.bedZ];
+function computeFrame() {
+  frame = null;
+  if (!rope || rope.error) return;
+  const t0 = performance.now();
+  try {
+    frame = buildFrame(rope, {
+      nozzle: settings.nozzle, wallLines: settings.wallLines, snapPct: settings.snapPct,
+      clipSpacing: settings.clipSpacing, bed: bed(),
+    });
+    for (const p of frame.parts) {
+      p.print = layFlat(p.mesh, p.down, bed());
+      p.oversized = !p.print.fits;
+    }
+    frame.ms = performance.now() - t0;
+  } catch (err) {
+    console.error(err);
+    frame = { error: err.message };
+  }
+  if (window.__lightrope) window.__lightrope.frame = frame;
+}
+
+// build the frame if the frame view is open and it is out of date
+async function ensureFrame() {
+  $('zipBtn').disabled = true;
+  if (settings.view !== 'frame' || !rope || rope.error) { renderParts(); return; }
+  if (!frame) computeFrame();
+  renderStats(); renderParts();
+  $('zipBtn').disabled = !frame || !!frame.error;
+  if (await viewer.initViewer($('view3d'))) show3d();
+}
+let highlight = null;
+function show3d() {
+  if (!frame || frame.error || settings.view !== 'frame') return;
+  if (refitPending) { viewer.refit(); refitPending = false; }
+  viewer.showFrame(frame, rope, { showRope: $('showRope3d').checked, highlight });
+}
+function setHighlight(name) {
+  if (name === highlight) return;
+  highlight = name; show3d();
+}
+
+function renderParts() {
+  const el = $('parts');
+  if (settings.view !== 'frame' || !frame || frame.error) { el.innerHTML = ''; return; }
+  const kindName = { frame: 'frame piece', ear: 'ear', sleeve: 'joint sleeve', stand: 'stand' };
+  const rows = frame.parts.map((p, i) => {
+    const [x, y, z] = p.print.size.map(v => Math.ceil(v));
+    return `<tr data-name="${p.name}" class="${p.oversized ? 'big' : ''}">
+      <td>${p.name}</td><td>${kindName[p.kind]}</td><td>${x} × ${y} × ${z} mm</td>
+      <td>${p.oversized ? 'too big' : 'fits'}</td><td><button type="button" data-part="${i}">STL</button></td></tr>`;
+  });
+  el.innerHTML = `<table><thead><tr><th>Part</th><th>Type</th><th>Print size (lying on the bed)</th><th>Bed</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
+}
+
+const fileBase = () => `light-rope-${settings.heightMm}mm`;
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+function downloadPart(i) {
+  const p = frame?.parts?.[i];
+  if (p) download(new Blob([toSTL(p.print.mesh, p.name)], { type: 'model/stl' }), `${fileBase()}-${p.name}.stl`);
+}
+function downloadZip() {
+  if (!frame || frame.error) return;
+  const files = frame.parts.map(p => ({ name: `${p.name}.stl`, data: toSTL(p.print.mesh, p.name) }));
+  files.push({ name: 'ASSEMBLY.txt', data: new TextEncoder().encode(assemblyNotes()) });
+  download(zip(files), `${fileBase()}.zip`);
+}
+function assemblyNotes() {
+  const s = frame.stats, r = rope.stats;
+  return [
+    'Light Rope Frame Generator - assembly notes',
+    '',
+    `Drawing height ${settings.heightMm} mm, rope diameter ${settings.ropeD} mm, min. bend radius ${settings.bendR} mm.`,
+    `Rope length needed: ${(r.total / 1000).toFixed(2)} m (plus the lead to the power supply).`,
+    '',
+    'Parts (every STL already lies flat; no supports needed):',
+    `  frame-NN   ${s.pieces} frame pieces. Lay them out like the picture.`,
+    `  sleeve-NN  ${s.sleeves} joint sleeves. Push one sideways over each joint (from the rope side) and glue.`,
+    `  ear-NN     ${s.ears} ears. Each holds the turn-around loop at a line end and joins the frame with a sleeve.`,
+    '  stand      base with a cradle under the lowest point (power inlet).',
+    '',
+    'Order:',
+    '  1. Glue frame pieces, ears and sleeves together, then set the frame into the stand.',
+    '  2. Start the rope at the lowest point (power end) and follow the route shown in the app.',
+    '  3. Press the rope sideways into the clips. Where a line is used twice the rope runs there',
+    '     twice, one strand in front of the other (the clips there are taller).',
+    '  4. At line ends the rope turns around in a loop in depth that sits in the ear.',
+    '  5. Links between separate parts of the drawing run through closed (dark) channels.',
+    '',
+    'An STL may contain several overlapping bodies; slicers merge them automatically.',
+  ].join('\r\n');
 }
 
 // the polyline currently shown/animated (image px) with per-point kind, deviation flag and cumulative length
@@ -235,6 +359,23 @@ function renderStats() {
   const m = mm => (mm / 1000).toFixed(2) + ' m';
   const size = `${Math.round(bboxW() * k)} × ${settings.heightMm} mm`;
 
+  if (settings.view === 'frame') {
+    if (!rope || rope.error) { el.innerHTML = card('No rope path', rope?.error || 'Load a drawing first.', true); return; }
+    if (!frame) { el.innerHTML = card('…', 'Building frame'); return; }
+    if (frame.error) { el.innerHTML = card('Error', frame.error, true); return; }
+    const s = frame.stats, big = frame.parts.filter(p => p.oversized);
+    el.innerHTML = [
+      card(String(s.pieces), 'Frame pieces (printed flat)'),
+      card(big.length ? `${big.length} too big` : 'all fit ✓', `Parts vs. bed ${settings.bedX} × ${settings.bedY} × ${settings.bedZ} mm`, big.length > 0),
+      card(`${s.sleeves}`, 'Joint sleeves (push on sideways, glue)'),
+      card(`${s.ears}`, 'Ears for the depth loops'),
+      card(`${s.clips}`, `Snap clips (every ~${settings.clipSpacing} mm)`),
+      card(`${Math.round(s.height)} mm`, `Frame thickness (wall ${s.wall.toFixed(1)} mm)`),
+      card(m(rope.stats.total), 'Rope length needed'),
+      card(Math.round(frame.ms) + ' ms', 'Compute time'),
+    ].join('');
+    return;
+  }
   if (ropeView()) {
     const s = rope.stats;
     el.innerHTML = [

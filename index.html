@@ -5,11 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Light Rope Frame Generator</title>
   <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">
+    { "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    } }
+  </script>
 </head>
 <body>
   <header>
     <h1>Light Rope Frame Generator</h1>
-    <span class="stage">Stage 2: rope path with bend radius</span>
+    <span class="stage">Stage 3: printable frame (STL)</span>
   </header>
 
   <main>
@@ -78,8 +84,8 @@
         <p class="hint">Check the rope's datasheet: often given as a minimum bend <em>diameter</em>, so halve it.</p>
       </section>
 
-      <section class="later">
-        <h2>Printer <small>(used from stage 3)</small></h2>
+      <section>
+        <h2>5. Frame &amp; printer</h2>
         <div class="row">
           <label>Nozzle (mm) <input type="number" id="nozzle" min="0.1" step="0.1"></label>
           <label>Wall lines <input type="number" id="wallLines" min="1" step="1"></label>
@@ -93,37 +99,51 @@
           <label>Bed Y <input type="number" id="bedY" min="50" step="1"></label>
           <label>Bed Z <input type="number" id="bedZ" min="50" step="1"></label>
         </div>
+        <p class="hint">Snap opening: the clip's gap as a share of the rope Ø. Smaller = holds tighter but harder to push in.</p>
+        <button type="button" id="zipBtn" class="primary" disabled>Download all parts (.zip of STL)</button>
       </section>
     </aside>
 
     <section id="view">
       <div id="canvasWrap">
         <canvas id="canvas"></canvas>
+        <div id="view3d"></div>
         <div id="empty">Load a line drawing to start.</div>
       </div>
       <div id="player">
         <div class="seg viewSel" role="radiogroup" aria-label="View">
           <label><input type="radio" name="view" value="route"> Drawing route</label>
           <label><input type="radio" name="view" value="rope" checked> Rope (bend radius)</label>
+          <label><input type="radio" name="view" value="frame"> Frame (3D)</label>
         </div>
         <button type="button" id="play" title="Play route animation">▶</button>
         <input type="range" id="progress" min="0" max="1000" value="1000" aria-label="Route progress">
         <label class="inline"><input type="checkbox" id="showImage" checked> image</label>
         <label class="inline"><input type="checkbox" id="showArrows" checked> arrows</label>
+        <label class="inline frameOnly"><input type="checkbox" id="showRope3d" checked> rope</label>
+        <button type="button" id="fitAll" class="link frameOnly">show all</button>
+        <span class="hint frameOnly">drag = rotate · wheel = zoom · right-drag = pan · click a part in the list to zoom to it</span>
       </div>
       <div id="legend">
-        <span><i class="sw line"></i>rope, single pass</span>
-        <span><i class="sw double"></i>retraced (two strands, one behind the other)</span>
-        <span><i class="sw bridge"></i>link between separate parts (covered, stays dark)</span>
+        <span class="flatOnly"><i class="sw line"></i>rope, single pass</span>
+        <span class="flatOnly"><i class="sw double"></i>retraced (two strands, one behind the other)</span>
+        <span class="flatOnly"><i class="sw bridge"></i>link between separate parts (covered, stays dark)</span>
         <span class="ropeOnly"><i class="sw bulb"></i>turn-around loop in depth at a line end (sticks out front &amp; back)</span>
         <span class="ropeOnly"><i class="sw dev"></i>moved more than one rope Ø off the drawing</span>
         <span class="ropeOnly"><i class="sw tight"></i>still tighter than the bend radius</span>
         <span class="ropeOnly"><i class="ring"></i>rope touches / crosses itself</span>
-        <span><i class="sw excl"></i>excluded</span>
-        <span><i class="dot start"></i>start</span>
-        <span><i class="dot end"></i>end</span>
+        <span class="flatOnly"><i class="sw excl"></i>excluded</span>
+        <span class="flatOnly"><i class="dot start"></i>start</span>
+        <span class="flatOnly"><i class="dot end"></i>end</span>
+        <span class="frameOnly"><i class="sw f-frame"></i>frame pieces (one colour each, printed flat)</span>
+        <span class="frameOnly"><i class="sw f-ear"></i>ears for the depth loops</span>
+        <span class="frameOnly"><i class="sw f-sleeve"></i>joint sleeves (push on sideways, glue)</span>
+        <span class="frameOnly"><i class="sw f-stand"></i>stand</span>
+        <span class="frameOnly"><i class="sw f-rope"></i>rope</span>
+        <span class="frameOnly"><i class="sw f-big"></i>too big for the bed</span>
       </div>
       <div id="stats"></div>
+      <div id="parts"></div>
     </section>
   </main>
 

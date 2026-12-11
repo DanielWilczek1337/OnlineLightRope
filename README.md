@@ -9,10 +9,26 @@ Everything runs in the browser (static site, no server, your images never leave 
    starting at the bottom (power inlet), retracing as little as possible.
 2. **Bend radius** *(done)*: turn the route into a 3D rope path in mm that never bends tighter than
    the rope's minimum bend radius (see below).
-3. **STL export** *(next)*: a freestanding frame with a thin backbone and snap clips along the route,
-   sized for the rope diameter, nozzle/wall settings and split to fit the print bed.
-   Link sections (where the rope crosses between separate parts of the drawing) get an
-   opaque sleeve so they stay dark. Depth loops and stacked strands get matching holders.
+3. **STL export** *(done)*: a freestanding frame with a thin rib and snap clips along the rope,
+   split to fit the print bed, with a 3D preview and a ZIP of STL files (see below).
+
+## How stage 3 works
+
+Choose the **Frame (3D)** view. The frame is built from the stage-2 rope path:
+
+| Part | What it is |
+|---|---|
+| Frame pieces | A rib running *beside* the rope in the picture plane (so the light is visible from front and back), with C-shaped snap clips every *clip spacing*. The clips open sideways, have a 45° lead-in and a pointed roof, so they print without supports, lying flat. Where the rope runs twice, the clips are taller and hold both strands one behind the other. Links between separate parts get a closed channel so they stay dark. |
+| Joint sleeves | The frame is cut into pieces that fit the bed, only at spots with room around them. A sleeve is pushed sideways over each joint (from the rope side) and glued. |
+| Ears | One flat part per line end. It holds the turn-around loop standing in depth and joins the frame with a sleeve. |
+| Stand | Base plate with a cradle under the lowest point (the power inlet). |
+
+Inputs: wall = nozzle × wall lines; snap opening as % of the rope Ø; clip spacing; bed X/Y/Z.
+Every STL is already oriented for printing and may contain several overlapping bodies (slicers
+merge them). Parts that still don't fit the bed are shown in red. Click a part in the list to
+zoom to it in 3D. The ZIP includes an `ASSEMBLY.txt`.
+
+The 3D preview loads three.js from a CDN. STL export works without it.
 
 ## How stage 2 works
 

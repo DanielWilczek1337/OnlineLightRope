@@ -80,21 +80,25 @@ export function smoothRoute(res, { mmPerPx: k, ropeD, bendR, noRelax = false }) 
       P.push(p); K.push(kind);
     }
   };
+  // per-point code = kind | layer << 2, layer: 0 single strand, 1 front strand, 2 back strand, 3 depth loop
+  const code = i => kindOf(segs[i]) | ((zLevel[i] > 0 ? 1 : zLevel[i] < 0 ? 2 : 0) << 2);
   let bulbs = 0, shortEnds = 0;
   for (let i = 0; i < segs.length; i++) {
     const t = turn.get(i);
-    if (!t) { push(lanes[i], kindOf(segs[i])); continue; }
+    if (!t) { push(lanes[i], code(i)); continue; }
     const kh = depthKeyhole(oriented[i], t.hh, R, ds);
     lanes[i] = trimEnd(lanes[i], kh.reach);
     lanes[i + 1] = trimStart(lanes[i + 1], kh.reach);
-    push(lanes[i], kindOf(segs[i]));
-    push(kh.pts, K_BULB);
+    push(lanes[i], code(i));
+    push(kh.pts, K_BULB | (3 << 2));
     bulbs++;
     if (t.short) shortEnds++;
   }
 
   // 4. relax to the bend radius
-  let { xs, ys, zs, kinds } = resampleK(P, K, ds);
+  let { xs, ys, zs, kinds: codes } = resampleK(P, K, ds);
+  const kinds = codes.map(c => c & 3);
+  const layers = codes.map(c => c >> 2);
   const relaxed = noRelax ? { xs, ys, zs, ok: false, iterations: 0 } : relax(xs, ys, zs, kinds, R, 1.5 * R);
   ({ xs, ys, zs } = relaxed);
   const n = xs.length;
@@ -131,7 +135,7 @@ export function smoothRoute(res, { mmPerPx: k, ropeD, bendR, noRelax = false }) 
   for (let i = 1; i < n; i++) total += dist3(xs, ys, zs, i, i - 1);
 
   return {
-    xs, ys, zs, kinds, dev, tight, clashes, tightSpots,
+    xs, ys, zs, kinds, layers, dev, tight, clashes, tightSpots, ropeD, h,
     stats: {
       total, minR, bulbs, shortEnds, enlarged, devLen, devLimit, R, tightLen,
       depth: 2 * maxZ + ropeD, converged: relaxed.ok, iterations: relaxed.iterations,
