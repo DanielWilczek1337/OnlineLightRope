@@ -25,8 +25,10 @@ export function buildFrame(rope, o) {
   const c = 0.25;                                 // clearance around the rope
   const w = Math.max(o.nozzle * o.wallLines, 2 * o.nozzle); // wall thickness
   const ri = r + c, ro = ri + w;
-  const ribW = Math.max(4, 3 * w);
+  const ribW = Math.max(2 * o.nozzle, o.ribW ?? Math.max(4, 3 * w)); // rib (backbone) width beside the rope
   const H2 = ropeD + c + w;                       // half height of the rib (fits two stacked ropes)
+  const web = Math.max(3 * o.nozzle, w);          // strut / chord thickness of the hollow (honeycomb) rib
+  const cell = (H2 - web) / Math.sqrt(3);         // hexagon side: two rows of hexagons over the rib depth
   const a = Math.max(0.3, Math.min(0.98, o.snapPct / 100)) * r; // half slot opening
   const clipLen = Math.max(6, 4 * w);
   const sleeveLen = 40, sleeveW = Math.max(1.6, 2 * w), cs = 0.25;
@@ -244,11 +246,28 @@ export function buildFrame(rope, o) {
       if (cuts.has(ch.node[k])) { segs.push([start, k]); start = k; }
     }
     segs.push([start, ch.pts.length - 1]);
+    const chainEndsAtEar = loops.some(lp => lp.n0 === ch.idx[ch.idx.length - 1] + 1);
     for (const [k0, k1] of segs) {
       const piece = pieces[pieceOf[ch.node[Math.min(k1, k0 + 1)]]];
-      const frames = [];
-      for (let k = k0; k <= k1; k++) frames.push(chainFrame(ch, k));
-      append(piece.mesh, sweep(frames, ribProfile));
+      if (!o.hexWeb) {
+        const frames = [];
+        for (let k = k0; k <= k1; k++) frames.push(chainFrame(ch, k));
+        append(piece.mesh, sweep(frames, ribProfile));
+        continue;
+      }
+      // hollow rib: solid where a sleeve sits (cuts, joint to an ear), short solid
+      // stubs at plain ends, solid along links; honeycomb everywhere else
+      const uA = ch.cum[k0], uB = ch.cum[k1], sleeveZone = sleeveLen / 2 + 3;
+      const solidA = k0 > 0 ? sleeveZone : 6;
+      const solidB = k1 < ch.pts.length - 1 ? sleeveZone : chainEndsAtEar ? sleeveZone : 6;
+      const solid = [[uA, uA + solidA], [uB - solidB, uB]];
+      for (let k = k0; k <= k1; k++) {
+        if (rope.kinds[ch.idx[k]] !== K_BRIDGE) continue;
+        let e = k; while (e < k1 && rope.kinds[ch.idx[e + 1]] === K_BRIDGE) e++;
+        solid.push([ch.cum[k] - 3, ch.cum[e] + 3]);
+        k = e;
+      }
+      hexRib(ch, uA, uB, solid, piece.mesh);
     }
     // joint sleeves at cuts
     for (let k = 0; k < ch.pts.length; k++) {
@@ -350,6 +369,64 @@ export function buildFrame(rope, o) {
     const t = unit(sub(ch.pts[Math.min(k + 1, ch.pts.length - 1)], ch.pts[Math.max(k - 1, 0)]));
     return { o: ch.pts[k], s: unit(cross([0, 0, 1], t)), v: [0, 0, 1] };
   }
+  /**
+   * Rib between arc lengths uA..uB of a chain as a honeycomb web: solid top and
+   * bottom chords plus flat-top hexagon struts in the (along-path, depth) plane,
+   * cut through the rib's width. Printed upright (depth = Z), the hexagons'
+   * slanted sides are 60° and their short tops bridge, so no supports are needed.
+   * `solid` lists [u0, u1] stretches that stay solid. Overlapping bodies; the
+   * slicer merges them.
+   */
+  function hexRib(ch, uA, uB, solid, mesh) {
+    const band = (v0, v1) => [[-(ri + ribW), v0], [-ri, v0], [-ri, v1], [-(ri + ribW), v1]];
+    // frames from u0 to u1 with the profile's centre moving from v0 to v1 in depth
+    const along = (u0, u1, v0 = 0, v1 = 0) => {
+      const n = Math.max(1, Math.ceil((u1 - u0) / 3));
+      const fr = [];
+      for (let j = 0; j <= n; j++) {
+        const f = frameAtArc(ch, u0 + ((u1 - u0) * j) / n), dv = v0 + ((v1 - v0) * j) / n;
+        fr.push({ o: [f.o[0] + f.v[0] * dv, f.o[1] + f.v[1] * dv, f.o[2] + f.v[2] * dv], s: f.s, v: f.v });
+      }
+      return fr;
+    };
+    // chords and solid stretches
+    append(mesh, sweep(along(uA, uB), band(-H2, -H2 + web)));
+    append(mesh, sweep(along(uA, uB), band(H2 - web, H2)));
+    for (const [s0, s1] of solid) {
+      const a0 = Math.max(uA, s0), a1 = Math.min(uB, s1);
+      if (a1 - a0 > 0.5) append(mesh, sweep(along(a0, a1), band(-H2, H2)));
+    }
+    // flat-top hexagons with side `cell`, two rows over the inner height
+    const vIn = H2 - web;
+    const lo = uA, hi = uB;
+    if (hi - lo < 2 * cell) { append(mesh, sweep(along(uA, uB), band(-H2, H2))); return; }
+    const edges = new Map();
+    const hx = 1.5 * cell, hy = Math.sqrt(3) * cell;
+    for (let i = -1; i * hx <= hi - lo + cell; i++) {
+      for (let j = -2; j <= 2; j++) {
+        const cu = lo + i * hx, cv = (j + (i & 1 ? 0.5 : 0)) * hy;
+        for (let k = 0; k < 6; k++) {
+          const a0 = (k * Math.PI) / 3, a1 = ((k + 1) * Math.PI) / 3;
+          const p = [cu + cell * Math.cos(a0), cv + cell * Math.sin(a0)], q = [cu + cell * Math.cos(a1), cv + cell * Math.sin(a1)];
+          const key = [p, q].map(v => v.map(x => Math.round(x * 100)).join(',')).sort().join('|');
+          edges.set(key, p[0] <= q[0] ? [p, q] : [q, p]);
+        }
+      }
+    }
+    for (const [p, q] of edges.values()) {
+      const c = clipSeg(p, q, lo, hi, -vIn, vIn);
+      if (!c) continue;
+      let [[u0, v0], [u1, v1]] = c;
+      const du = u1 - u0, dv = v1 - v0;
+      if (Math.hypot(du, dv) < 0.5 || du < 1e-6) continue; // flat-top hexagons have no vertical sides
+      const cosT = du / Math.hypot(du, dv);
+      const hv = web / 2 / cosT;            // vertical half-thickness of the strut
+      const ext = web / 2, m = dv / du;     // overlap into the joints
+      const e0 = Math.max(uA, u0 - ext), e1 = Math.min(uB, u1 + ext); // never past the piece end
+      append(mesh, sweep(along(e0, e1, v0 - m * (u0 - e0), v1 + m * (e1 - u1)), band(-hv, hv)));
+    }
+  }
+
   function frameAtArc(ch, u) {
     u = Math.max(0, Math.min(ch.length, u));
     let k = 1; while (k < ch.pts.length - 1 && ch.cum[k] < u) k++;
@@ -535,3 +612,15 @@ function dist(p, q) { return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); 
 function scale(v, k) { return [v[0] * k, v[1] * k, v[2] * k]; }
 function dot3(p, q) { return p[0] * q[0] + p[1] * q[1] + p[2] * q[2]; }
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+/** Clip segment p-q to the box [u0,u1] x [v0,v1] (Liang-Barsky). Returns [p, q] or null. */
+function clipSeg(p, q, u0, u1, v0, v1) {
+  let t0 = 0, t1 = 1;
+  const du = q[0] - p[0], dv = q[1] - p[1];
+  for (const [pp, qq] of [[-du, p[0] - u0], [du, u1 - p[0]], [-dv, p[1] - v0], [dv, v1 - p[1]]]) {
+    if (Math.abs(pp) < 1e-12) { if (qq < 0) return null; continue; }
+    const t = qq / pp;
+    if (pp < 0) { if (t > t1) return null; if (t > t0) t0 = t; } else { if (t < t0) return null; if (t < t1) t1 = t; }
+  }
+  return [[p[0] + du * t0, p[1] + dv * t0], [p[0] + du * t1, p[1] + dv * t1]];
+}
