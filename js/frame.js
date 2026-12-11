@@ -15,7 +15,7 @@
 //  - joint sleeves: U-channels sliding over the rib at every cut / ear joint.
 //  - stand: base plate with a cradle at the lowest point (power inlet).
 
-import { newMesh, append, sweep, box, cross, unit, sub, fitRatio } from './mesh.js';
+import { newMesh, append, sweep, box, cross, unit, sub, fitRatio, triangulate, area2 } from './mesh.js';
 
 const K_BRIDGE = 2, K_BULB = 3;
 const L_BACK = 2, L_LOOP = 3;
@@ -394,7 +394,10 @@ export function buildFrame(rope, o) {
     append(mesh, sweep(along(uA, uB), band(H2 - web, H2)));
     for (const [s0, s1] of solid) {
       const a0 = Math.max(uA, s0), a1 = Math.min(uB, s1);
-      if (a1 - a0 > 0.5) append(mesh, sweep(along(a0, a1), band(-H2, H2)));
+      if (a1 - a0 <= 0.5) continue;
+      let m = sweep(along(a0, a1), band(-H2, H2));
+      if (signedVolume(m) <= 0) m = sweep(along(Math.max(uA, a0 - cell), Math.min(uB, a1 + cell)), band(-H2, H2)); // on a cusp: widen
+      if (signedVolume(m) > 0) append(mesh, m);
     }
     // flat-top hexagons with side `cell`, two rows over the inner height
     const vIn = H2 - web;
@@ -413,17 +416,57 @@ export function buildFrame(rope, o) {
         }
       }
     }
+    // Each strut is a rectangle ending exactly at the hexagon corners; each corner
+    // gets a small flat-top hexagon whose sides line up with the strut sides, so
+    // three struts and their node join into a clean Y with nothing sticking out.
+    // Everything is clipped to this piece (uA..uB) and to the rib depth.
+    const nodes = new Map();
+    const folded = []; // u ranges where the path bends so sharply that the rib folds over: kept solid
     for (const [p, q] of edges.values()) {
       const c = clipSeg(p, q, lo, hi, -vIn, vIn);
       if (!c) continue;
-      let [[u0, v0], [u1, v1]] = c;
-      const du = u1 - u0, dv = v1 - v0;
-      if (Math.hypot(du, dv) < 0.5 || du < 1e-6) continue; // flat-top hexagons have no vertical sides
-      const cosT = du / Math.hypot(du, dv);
-      const hv = web / 2 / cosT;            // vertical half-thickness of the strut
-      const ext = web / 2, m = dv / du;     // overlap into the joints
-      const e0 = Math.max(uA, u0 - ext), e1 = Math.min(uB, u1 + ext); // never past the piece end
-      append(mesh, sweep(along(e0, e1, v0 - m * (u0 - e0), v1 + m * (e1 - u1)), band(-hv, hv)));
+      const [[u0, v0], [u1, v1]] = c;
+      const L = Math.hypot(u1 - u0, v1 - v0);
+      if (L < 0.3) continue;
+      const nu = (-(v1 - v0) / L) * (web / 2), nv = ((u1 - u0) / L) * (web / 2);
+      addPrism([[u0 - nu, v0 - nv], [u1 - nu, v1 - nv], [u1 + nu, v1 + nv], [u0 + nu, v0 + nv]]);
+      for (const [u, v] of [p, q]) {
+        if (u < lo - web || u > hi + web || Math.abs(v) > vIn + 1e-6) continue;
+        nodes.set(Math.round(u * 100) + "," + Math.round(v * 100), [u, v]);
+      }
+    }
+    const R = web / Math.sqrt(3); // circumradius of a hexagon with inradius web/2
+    for (const [u, v] of nodes.values()) {
+      const hex = [];
+      for (let k = 0; k < 6; k++) hex.push([u + R * Math.cos((k * Math.PI) / 3), v + R * Math.sin((k * Math.PI) / 3)]);
+      addPrism(hex);
+    }
+    for (const [a0, a1] of folded) {
+      const fill = sweep(along(Math.max(uA, a0 - cell), Math.min(uB, a1 + cell)), band(-H2, H2));
+      if (signedVolume(fill) > 0) append(mesh, fill);
+    }
+
+    // 2D polygon in (u along the path, v depth), counter-clockwise, extruded
+    // through the rib width; clipped to the piece and the rib depth first
+    function addPrism(poly) {
+      poly = clipPoly(poly, uA, uB, -H2, H2);
+      if (poly.length < 3 || Math.abs(area2(poly)) < 1e-3) return;
+      if (area2(poly) < 0) poly.reverse();
+      const n = poly.length, m = { pos: [], idx: [] };
+      for (const sg of [-(ri + ribW), -ri]) {
+        for (const [u, v] of poly) {
+          const f = frameAtArc(ch, u);
+          m.pos.push(f.o[0] + f.s[0] * sg + f.v[0] * v, f.o[1] + f.s[1] * sg + f.v[1] * v, f.o[2] + f.s[2] * sg + f.v[2] * v);
+        }
+      }
+      for (const [x, y, z] of triangulate(poly)) m.idx.push(x, y, z, n + x, n + z, n + y);
+      for (let k = 0; k < n; k++) { const p0 = k, p1 = (k + 1) % n; m.idx.push(p0, n + p1, p1, p0, n + p0, n + p1); }
+      if (signedVolume(m) <= 0) { // inside-out: the rib folds over at a cusp here
+        const us = poly.map(q => q[0]);
+        folded.push([Math.min(...us), Math.max(...us)]);
+        return;
+      }
+      append(mesh, m);
     }
   }
 
@@ -623,4 +666,34 @@ function clipSeg(p, q, u0, u1, v0, v1) {
     if (pp < 0) { if (t > t1) return null; if (t > t0) t0 = t; } else { if (t < t0) return null; if (t < t1) t1 = t; }
   }
   return [[p[0] + du * t0, p[1] + dv * t0], [p[0] + du * t1, p[1] + dv * t1]];
+}
+
+/** Clip a convex polygon to the box [u0,u1] x [v0,v1] (Sutherland-Hodgman). */
+function clipPoly(poly, u0, u1, v0, v1) {
+  const edge = (pts, inside, cut) => {
+    const out = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length], ia = inside(a), ib = inside(b);
+      if (ia) out.push(a);
+      if (ia !== ib) out.push(cut(a, b));
+    }
+    return out;
+  };
+  const at = (a, b, k, val) => { const t = (val - a[k]) / (b[k] - a[k]); return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; };
+  let p = poly;
+  p = edge(p, q => q[0] >= u0, (a, b) => at(a, b, 0, u0)); if (p.length < 3) return [];
+  p = edge(p, q => q[0] <= u1, (a, b) => at(a, b, 0, u1)); if (p.length < 3) return [];
+  p = edge(p, q => q[1] >= v0, (a, b) => at(a, b, 1, v0)); if (p.length < 3) return [];
+  p = edge(p, q => q[1] <= v1, (a, b) => at(a, b, 1, v1));
+  return p;
+}
+
+function signedVolume(m) {
+  const P = m.pos;
+  let V = 0;
+  for (let t = 0; t < m.idx.length; t += 3) {
+    const a = m.idx[t] * 3, b = m.idx[t + 1] * 3, c = m.idx[t + 2] * 3;
+    V += P[a] * (P[b + 1] * P[c + 2] - P[b + 2] * P[c + 1]) - P[a + 1] * (P[b] * P[c + 2] - P[b + 2] * P[c]) + P[a + 2] * (P[b] * P[c + 1] - P[b + 1] * P[c]);
+  }
+  return V / 6;
 }
