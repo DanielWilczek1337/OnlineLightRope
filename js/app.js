@@ -12,7 +12,7 @@ const MAX_SIDE = 1200; // working resolution cap (px)
 const DEFAULTS = {
   threshold: 128, filled: 'outline', spurPx: null,
   heightMm: 300, startMode: 'lowest', bandPct: 10,
-  ropeD: 13, bendR: 30, nozzle: 0.4, wallLines: 3, snapPct: 85, clipSpacing: 40,
+  ropeD: 13, bendR: 30, forceSmooth: false, nozzle: 0.4, wallLines: 3, snapPct: 85, clipSpacing: 40,
   bedX: 220, bedY: 220, bedZ: 250, view: 'rope',
 };
 const settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('lightrope.settings') || '{}') };
@@ -75,6 +75,8 @@ function initControls() {
   // rope (stage 2) + printer (stage 3)
   bindNumber('ropeD', 'ropeD', scheduleRope);
   bindNumber('bendR', 'bendR', scheduleRope);
+  $('forceSmooth').checked = settings.forceSmooth;
+  $('forceSmooth').addEventListener('change', e => { settings.forceSmooth = e.target.checked; save(); scheduleRope(); });
   for (const k of ['nozzle', 'wallLines', 'snapPct', 'clipSpacing', 'bedX', 'bedY', 'bedZ']) bindNumber(k, k, () => { frame = null; scheduleFrame(); });
   $('zipBtn').addEventListener('click', downloadZip);
   $('showRope3d').addEventListener('change', show3d);
@@ -216,7 +218,7 @@ function computeRope() {
   if (!result || result.error || result.empty) return;
   const t0 = performance.now();
   try {
-    rope = smoothRoute(result, { mmPerPx: mmPerPx(), ropeD: settings.ropeD, bendR: settings.bendR });
+    rope = smoothRoute(result, { mmPerPx: mmPerPx(), ropeD: settings.ropeD, bendR: settings.bendR, force: settings.forceSmooth });
     rope.ms = performance.now() - t0;
   } catch (err) {
     console.error(err);

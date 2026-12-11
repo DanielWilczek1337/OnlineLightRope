@@ -22,7 +22,7 @@
 export const KIND = ['line', 'double', 'bridge', 'bulb'];
 const K_LINE = 0, K_DOUBLE = 1, K_BRIDGE = 2, K_BULB = 3;
 
-export function smoothRoute(res, { mmPerPx: k, ropeD, bendR, noRelax = false }) {
+export function smoothRoute(res, { mmPerPx: k, ropeD, bendR, noRelax = false, force = false }) {
   const g = res.graph, segs = res.route.segments;
   const h = ropeD / 2;
   const R = Math.max(bendR, h * 1.05);
@@ -86,7 +86,9 @@ export function smoothRoute(res, { mmPerPx: k, ropeD, bendR, noRelax = false }) 
   for (let i = 0; i < segs.length; i++) {
     const t = turn.get(i);
     if (!t) { push(lanes[i], code(i)); continue; }
-    const kh = depthKeyhole(oriented[i], t.hh, R, ds);
+    // forced mode keeps the depth loops fixed: build them straight (exact arcs)
+    // and 3 % wider, so they stay safely above the bend radius
+    const kh = force ? depthKeyhole(lanes[i], t.hh, R * 1.03, ds, true) : depthKeyhole(oriented[i], t.hh, R, ds);
     lanes[i] = trimEnd(lanes[i], kh.reach);
     lanes[i + 1] = trimStart(lanes[i + 1], kh.reach);
     push(lanes[i], code(i));
@@ -97,10 +99,36 @@ export function smoothRoute(res, { mmPerPx: k, ropeD, bendR, noRelax = false }) 
 
   // 4. relax to the bend radius
   let { xs, ys, zs, kinds: codes } = resampleK(P, K, ds);
+  let relaxed = { xs, ys, zs, ok: false, iterations: 0 };
+  if (!noRelax && !force) relaxed = relax(xs, ys, zs, codes, R, 1.5 * R);
+  if (!noRelax && force) {
+    // "Force the bend radius": no limit on how far the rope may move off the
+    // drawing; also checks over two steps (catches zigzags); depth loops stay
+    // fixed. Squeezing a corner can push two points on top of each other, which
+    // hides the corner from the test: drop doubled points and relax again.
+    let org = { xs, ys, zs }, iterations = 0;
+    const opt = { scales: [1, 2], pinLoops: true, origin: null };
+    for (let round = 0; round < 4; round++) {
+      relaxed = relax(xs, ys, zs, codes, R, Infinity, 2000, { ...opt, origin: org });
+      iterations += relaxed.iterations;
+      ({ xs, ys, zs } = relaxed);
+      const keep = [0];
+      for (let i = 1; i < xs.length - 1; i++) {
+        const j = keep[keep.length - 1];
+        if (Math.hypot(xs[i] - xs[j], ys[i] - ys[j], zs[i] - zs[j]) >= 0.3 * ds) keep.push(i);
+      }
+      keep.push(xs.length - 1);
+      if (keep.length === xs.length) break;
+      const pick = (a, T) => T.from(keep, i => a[i]);
+      xs = pick(xs, Float64Array); ys = pick(ys, Float64Array); zs = pick(zs, Float64Array);
+      codes = pick(codes, Uint8Array);
+      org = { xs: pick(org.xs, Float64Array), ys: pick(org.ys, Float64Array), zs: pick(org.zs, Float64Array) };
+    }
+    relaxed.iterations = iterations;
+  }
+  ({ xs, ys, zs } = relaxed);
   const kinds = codes.map(c => c & 3);
   const layers = codes.map(c => c >> 2);
-  const relaxed = noRelax ? { xs, ys, zs, ok: false, iterations: 0 } : relax(xs, ys, zs, kinds, R, 1.5 * R);
-  ({ xs, ys, zs } = relaxed);
   const n = xs.length;
 
   // 5a. spots still tighter than the limit
@@ -139,6 +167,7 @@ export function smoothRoute(res, { mmPerPx: k, ropeD, bendR, noRelax = false }) 
     stats: {
       total, minR, bulbs, shortEnds, enlarged, devLen, devLimit, R, tightLen,
       depth: 2 * maxZ + ropeD, converged: relaxed.ok, iterations: relaxed.iterations,
+      forced: force,
     },
   };
 }
@@ -282,7 +311,7 @@ function deadEndLength(hh, R) {
  * the line itself (also if it curves), so seen from the front every point lies
  * on the line.
  */
-function depthKeyhole(line, hh, R, ds) {
+function depthKeyhole(line, hh, R, ds, straight = false) {
   const cx = -R;
   const dx = Math.sqrt(Math.max(0, 4 * R * R - (hh + R) * (hh + R)));
   const x1 = cx - dx;
@@ -299,6 +328,15 @@ function depthKeyhole(line, hh, R, ds) {
   const b0 = Math.atan2(c1[1] - C[1], c1[0] - C[0]);
   arc(C, b0, -b0);
   arc(c3, Math.atan2(C[1] - c3[1], C[0] - c3[0]), -Math.PI / 2);
+  if (straight) {
+    // straight along the direction of the line's last stretch: exact arcs, never
+    // tighter than R, even where the line end curves (seen from the front it may
+    // stick out a little from a curved line)
+    const tip = line[line.length - 1], back = pointBack(line, Math.min(R, polyLen(line)));
+    const [ux, uy] = norm(tip[0] - back[0], tip[1] - back[1]);
+    const pts = local.map(([x, w]) => [tip[0] + ux * x, tip[1] + uy * x, -w]);
+    return { pts, reach: -x1 };
+  }
   const pts = local.map(([x, w]) => { const [px, py] = pointBack(line, -x); return [px, py, -w]; });
   return { pts, reach: -x1 };
 }
@@ -376,17 +414,20 @@ function densify(pts, step) {
  * maxDev from its start: where the drawing is simply too tight (cusps, a narrow
  * beak) the spot stays too tight and is reported instead of collapsing.
  */
-function relax(xs, ys, zs, kinds, R, maxDev, maxIter = 4000) {
+function relax(xs, ys, zs, codes, R, maxDev, maxIter = 4000, { scales = [1], pinLoops = false, origin = null } = {}) {
   const n = xs.length;
-  const ox = xs.slice(), oy = ys.slice(), oz = zs.slice();
+  const ox = origin ? origin.xs : xs.slice(), oy = origin ? origin.ys : ys.slice(), oz = origin ? origin.zs : zs.slice();
   xs = xs.slice(); ys = ys.slice(); zs = zs.slice();
-  const fixed = i => i === 0 || i === n - 1;
+  // forced mode: the inside of a depth loop stays fixed, its last points at either end may adapt to the line
+  const isLoop = i => i >= 0 && i < n && (codes[i] & 3) === K_BULB;
+  const fixed = i => i === 0 || i === n - 1 || (pinLoops && isLoop(i - 4) && isLoop(i + 4));
+  const target = pinLoops ? R * 0.99 : R; // forced mode: small margin, so rounding errors are left alone
   let iter = 0;
   for (; iter < maxIter; iter++) {
     let moved = 0;
-    for (let i = 1; i < n - 1; i++) {
+    for (const sc of scales) for (let i = sc; i < n - sc; i++) {
       if (fixed(i)) continue;
-      const ax = xs[i - 1], ay = ys[i - 1], az = zs[i - 1], cx = xs[i + 1], cy = ys[i + 1], cz = zs[i + 1];
+      const ax = xs[i - sc], ay = ys[i - sc], az = zs[i - sc], cx = xs[i + sc], cy = ys[i + sc], cz = zs[i + sc];
       let tx = cx - ax, ty = cy - ay, tz = cz - az;
       const L = Math.hypot(tx, ty, tz);
       if (L < 1e-9) continue;
@@ -397,9 +438,9 @@ function relax(xs, ys, zs, kinds, R, maxDev, maxIter = 4000) {
       vx -= along * tx; vy -= along * ty; vz -= along * tz;
       const sag = Math.hypot(vx, vy, vz);
       // height of an arc of radius R through both neighbours, at the point's position along the chord
-      const half = Math.min(L / 2, R);
+      const half = Math.min(L / 2, target);
       const d = Math.min(Math.abs(along), half);
-      const allowed = Math.sqrt(R * R - d * d) - Math.sqrt(R * R - half * half);
+      const allowed = Math.sqrt(target * target - d * d) - Math.sqrt(target * target - half * half);
       if (sag <= allowed * 1.001) continue;
       const f = 1 - allowed / sag;
       let x = xs[i] - vx * f, y = ys[i] - vy * f, z = zs[i] - vz * f;

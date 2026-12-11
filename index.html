@@ -82,6 +82,8 @@
           <label>Min. bend radius (mm) <input type="number" id="bendR" min="5" step="1"></label>
         </div>
         <p class="hint">Check the rope's datasheet: often given as a minimum bend <em>diameter</em>, so halve it.</p>
+        <label class="check"><input type="checkbox" id="forceSmooth"> Force the bend radius everywhere</label>
+        <p class="hint">Rounds off every corner that is too sharp. Small details (tips, scallops, narrow beaks) may lose their shape: the pink marks show where the rope leaves the drawing.</p>
       </section>
 
       <section>
