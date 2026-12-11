@@ -68,7 +68,8 @@ button.link { background: none; border: none; color: var(--accent); padding: 0; 
 #empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; }
 body.dragging #canvasWrap { outline: 3px dashed var(--accent); outline-offset: -6px; }
 
-#player { display: flex; align-items: center; gap: 10px; }
+#player { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
+#player #progress { min-width: 120px; }
 #player #progress { flex: 1; }
 #play { width: 36px; height: 30px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel); cursor: pointer; font-size: 14px; }
 .inline { display: flex; align-items: center; gap: 4px; color: var(--muted); }
@@ -130,3 +131,7 @@ body.view-frame #canvasWrap { min-height: 45vh; }
   position: absolute; right: 8px; bottom: 6px; padding: 2px 6px; border-radius: 4px;
   background: rgba(255,255,255,.9); color: #5b6475; font-size: 11px; pointer-events: none;
 }
+.zoomBtns { display: inline-flex; }
+.zoomBtns button { height: 26px; min-width: 28px; border: 1px solid var(--border); background: var(--panel); cursor: pointer; font: inherit; margin-left: -1px; }
+.zoomBtns button:first-child { border-radius: 6px 0 0 6px; }
+.zoomBtns button:last-child { border-radius: 0 6px 6px 0; padding: 0 8px; }

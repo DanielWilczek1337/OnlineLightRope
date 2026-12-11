@@ -116,6 +116,7 @@ function initControls() {
   cv.addEventListener('mousemove', onHover);
   cv.addEventListener('mouseleave', () => { hover = null; draw(); });
   cv.addEventListener('click', onClick);
+  initZoom();
   new ResizeObserver(draw).observe($('canvasWrap'));
 }
 
@@ -176,7 +177,7 @@ async function loadImage(bmp) {
   ctx.drawImage(bmp, 0, 0, w, h);
   imageData = ctx.getImageData(0, 0, w, h);
   imageBitmap = await createImageBitmap(c);
-  excludePts = []; startPt = null; refitPending = true;
+  excludePts = []; startPt = null; refitPending = true; zoom = { k: 1, c: null };
   if (settings.startMode === 'manual') { settings.startMode = 'lowest'; $('startMode').value = 'lowest'; save(); }
   $('empty').style.display = 'none';
   recompute();
@@ -433,8 +434,10 @@ function draw() {
     for (const [x, y] of routePts) { b.minX = Math.min(b.minX, x); b.maxX = Math.max(b.maxX, x); b.minY = Math.min(b.minY, y); b.maxY = Math.max(b.maxY, y); }
   }
   const bw = Math.max(1, b.maxX - b.minX), bh = Math.max(1, b.maxY - b.minY);
-  const s = Math.min((W - 2 * pad) / bw, (H - 2 * pad) / bh);
-  view = { s, ox: W / 2 - ((b.minX + b.maxX) / 2) * s, oy: H / 2 - ((b.minY + b.maxY) / 2) * s };
+  const fitS = Math.min((W - 2 * pad) / bw, (H - 2 * pad) / bh);
+  const s = fitS * zoom.k;
+  const c = zoom.c || { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
+  view = { s, ox: W / 2 - c.x * s, oy: H / 2 - c.y * s, c, W, H };
   ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * view.ox, dpr * view.oy);
   const px = 1 / s; // one screen pixel in image units
 
@@ -645,13 +648,57 @@ function hitTest(e) {
   return { pts: e2.pts, dist: hit.dist, x, y };
 }
 
+// ---------- zoom & pan (2D views) ----------
+// zoom.k: factor on top of "fit the drawing"; zoom.c: image point in the view centre (null = centre of the drawing)
+let zoom = { k: 1, c: null };
+let drag = null, dragged = false;
+function zoomAt(factor, sx, sy) {
+  if (!imageData || !view.c) return;
+  const k = Math.min(60, Math.max(0.5, zoom.k * factor));
+  const f = k / zoom.k;
+  if (f === 1) return;
+  // keep the image point under the cursor (screen sx, sy) where it is
+  const p = { x: (sx - view.ox) / view.s, y: (sy - view.oy) / view.s };
+  const c = view.c;
+  zoom = { k, c: { x: p.x - (p.x - c.x) / f, y: p.y - (p.y - c.y) / f } };
+  draw();
+}
+function resetZoom() { zoom = { k: 1, c: null }; draw(); }
+function initZoom() {
+  const cv = $('canvas');
+  cv.addEventListener('wheel', e => {
+    e.preventDefault();
+    const r = cv.getBoundingClientRect();
+    zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
+  cv.addEventListener('mousedown', e => {
+    if (e.button !== 0 && e.button !== 1) return;
+    drag = { x: e.clientX, y: e.clientY, c: { ...view.c } }; dragged = false;
+  });
+  window.addEventListener('mousemove', e => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!dragged && Math.hypot(dx, dy) < 5) return;
+    dragged = true; hover = null;
+    $('canvas').style.cursor = 'grabbing';
+    zoom = { k: zoom.k, c: { x: drag.c.x - dx / view.s, y: drag.c.y - dy / view.s } };
+    draw();
+  });
+  window.addEventListener('mouseup', () => { drag = null; });
+  $('zoomIn').addEventListener('click', () => zoomAt(1.5, view.W / 2, view.H / 2));
+  $('zoomOut').addEventListener('click', () => zoomAt(1 / 1.5, view.W / 2, view.H / 2));
+  $('zoomFit').addEventListener('click', resetZoom);
+}
+
 function onHover(e) {
+  if (drag && dragged) return;
   hover = hitTest(e);
   $('canvas').style.cursor = hover ? 'pointer' : 'crosshair';
   draw();
 }
 
 function onClick(e) {
+  if (dragged) { dragged = false; return; } // end of a pan, not a click
   const hit = hitTest(e);
   if (!hit) return;
   if (clickMode() === 'start') {

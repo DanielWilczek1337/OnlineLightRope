@@ -120,6 +120,9 @@
         <input type="range" id="progress" min="0" max="1000" value="1000" aria-label="Route progress">
         <label class="inline"><input type="checkbox" id="showImage" checked> image</label>
         <label class="inline"><input type="checkbox" id="showArrows" checked> arrows</label>
+        <span class="zoomBtns flatOnly" title="Zoom: mouse wheel · pan: drag the canvas">
+          <button type="button" id="zoomOut" aria-label="Zoom out">−</button><button type="button" id="zoomIn" aria-label="Zoom in">+</button><button type="button" id="zoomFit">fit</button>
+        </span>
         <label class="inline allViews"><input type="checkbox" id="showGrid" checked> mm grid</label>
         <label class="inline frameOnly"><input type="checkbox" id="showRope3d" checked> rope</label>
         <button type="button" id="fitAll" class="link frameOnly">show all</button>
