@@ -259,13 +259,13 @@ function showRibDepth() {
   if (!el) return;
   const s = frame && !frame.error ? frame.stats : null;
   if (!s) { el.textContent = ''; el.classList.remove('warn'); return; }
-  const got = Math.round(s.height), min = Math.round(s.minDepth), asked = settings.ribDepth;
-  const why = s.stacks ? 'room for two stacked strands' : 'one rope plus walls';
+  const got = +s.height.toFixed(1), min = +s.minDepth.toFixed(1), clip = Math.round(s.clipDepth), asked = settings.ribDepth;
+  const why = s.stacks ? 'two stacked strands' : 'one rope';
   const tooSmall = asked > 0 && asked < s.minDepth - 0.05;
+  const where = got < clip - 0.05 ? ', a strip flush with the back (wall side)' : got > clip + 0.05 ? ', centred on the rope' : '';
   el.classList.toggle('warn', tooSmall);
-  el.textContent = tooSmall
-    ? `→ ${got} mm: this rope needs at least ${min} mm (${why}), so ${asked} mm is not possible.`
-    : `→ ${got} mm (minimum ${min} mm: ${why}). Depth points toward you in the 3D view; rotate it to see it.`;
+  el.textContent = (tooSmall ? `→ ${got} mm (the shallowest that prints solidly is ${min} mm)` : `→ ${got} mm${where}`)
+    + `. The clips stay ${clip} mm deep to wrap ${why}. Depth points toward you in the 3D view; rotate it to see it.`;
 }
 
 // build the frame if the frame view is open and it is out of date
@@ -396,7 +396,7 @@ function renderStats() {
       card(`${s.sleeves}`, 'Joint sleeves (push on sideways, glue)'),
       card(`${s.ears}`, 'Ears for the depth loops'),
       card(`${s.clips}`, `Snap clips (every ~${settings.clipSpacing} mm)`),
-      card(`${+s.ribW.toFixed(1)} × ${Math.round(s.height)} mm`, `Rib width × depth (${s.stacks ? 'room for stacked strands' : 'single rope'}, min ${Math.round(s.minDepth)} mm; wall ${s.wall.toFixed(1)} mm)`),
+      card(`${+s.ribW.toFixed(1)} × ${Math.round(s.height)} mm`, `Rib width × depth (clips ${Math.round(s.clipDepth)} mm deep; wall ${s.wall.toFixed(1)} mm)`),
       card(m(rope.stats.total), 'Rope length needed'),
       card(Math.round(frame.ms) + ' ms', 'Compute time'),
     ].join('');

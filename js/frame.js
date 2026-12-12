@@ -15,7 +15,7 @@
 //  - joint sleeves: U-channels sliding over the rib at every cut / ear joint.
 //  - stand: base plate with a cradle at the lowest point (power inlet).
 
-import { newMesh, append, sweep, box, cross, unit, sub, fitRatio, triangulate, area2 } from './mesh.js';
+import { newMesh, append, sweep, box, cross, unit, sub, fitRatio, triangulate, area2, convexHull } from './mesh.js';
 
 const K_BRIDGE = 2, K_BULB = 3;
 const L_BACK = 2, L_LOOP = 3;
@@ -29,10 +29,19 @@ export function buildFrame(rope, o) {
   // half depth of the rib: room for two stacked ropes only where the rope ever
   // stacks (retraced lines, depth loops); otherwise one rope plus the wall.
   // A larger ribDepth (mm, 0 = auto) makes it stiffer.
+  // The clips always wrap the whole rope (or both stacked strands): their back
+  // sits Hc behind the rope centre. The rib (backbone) is independent of that:
+  // auto = as deep as the clips; shallower = a strip flush with the back
+  // (wall / bed side); deeper = centred on the rope.
   const stacks = rope.layers.some(l => l !== 0);
-  const minH2 = stacks ? ropeD + c + w : ri + w;
-  const H2 = Math.max(minH2, (o.ribDepth || 0) / 2);
+  const Hc = stacks ? ropeD + c + w : ri + w;
   const web = Math.max(3 * o.nozzle, w);          // strut / chord thickness of the hollow (honeycomb) rib
+  const ribMin = Math.max(4, 2 * web + 1);        // shallowest rib that still prints solidly
+  const want = o.ribDepth || 0;
+  let ribLo = -Hc, ribHi = Hc;
+  if (want >= 2 * Hc) { ribLo = -want / 2; ribHi = want / 2; }
+  else if (want > 0) ribHi = ribLo + Math.max(ribMin, want);
+  const H2 = (ribHi - ribLo) / 2, ribMid = (ribLo + ribHi) / 2;
   const cell = (H2 - web) / Math.sqrt(3);         // hexagon side: two rows of hexagons over the rib depth
   const a = Math.max(0.3, Math.min(0.98, o.snapPct / 100)) * r; // half slot opening
   const clipLen = Math.max(6, 4 * w);
@@ -45,12 +54,14 @@ export function buildFrame(rope, o) {
   const Pxy = i => [rope.xs[i], -rope.ys[i], 0];          // projected onto the picture plane
 
   // ---- profiles ----
-  const ribProfile = [[-(ri + ribW), -H2], [-ri, -H2], [-ri, H2], [-(ri + ribW), H2]];
-  const clipSingle = clipProfile(ri, w, 0, 0, a, H2, -(ri + ribW));
-  const clipStacked = clipProfile(ri, w, h, 0, a, H2, -(ri + ribW));
+  const ribProfile = [[-(ri + ribW), ribLo], [-ri, ribLo], [-ri, ribHi], [-(ri + ribW), ribHi]];
+  const ribTop = ribHi < Hc - 0.05 ? ribHi : null; // shallow strip: clip backs are rounded down onto it
+  const clipSingle = clipProfile(ri, w, 0, 0, a, -ribLo, -(ri + ribW), ribTop);
+  const clipStacked = clipProfile(ri, w, h, 0, a, -ribLo, -(ri + ribW), ribTop);
   const sleeveProfile = (() => {
-    const b0 = -(ri + ribW) - cs - sleeveW, T = H2 + cs + sleeveW, s1 = -ri - 0.5, in0 = -(ri + ribW) - cs, inH = H2 + cs;
-    return [[b0, -T], [s1, -T], [s1, -inH], [in0, -inH], [in0, inH], [s1, inH], [s1, T], [b0, T]];
+    const b0 = -(ri + ribW) - cs - sleeveW, s1 = -ri - 0.5, in0 = -(ri + ribW) - cs;
+    const T0 = ribLo - cs - sleeveW, T1 = ribHi + cs + sleeveW, i0 = ribLo - cs, i1 = ribHi + cs;
+    return [[b0, T0], [s1, T0], [s1, i0], [in0, i0], [in0, i1], [s1, i1], [s1, T1], [b0, T1]];
   })();
   const clipTop = Math.max(...clipStacked.map(p => p[1]));
 
@@ -307,7 +318,7 @@ export function buildFrame(rope, o) {
           const gi = ch.idx[k];
           if (rope.kinds[gi] === K_BRIDGE || !levelOk(gi)) continue;
           const stacked = rope.layers[gi] === 1;
-          const prof = stacked ? clipStacked : clipProfile(ri, w, 0, rope.zs[gi], a, H2, -(ri + ribW));
+          const prof = stacked ? clipStacked : clipProfile(ri, w, 0, rope.zs[gi], a, -ribLo, -(ri + ribW), ribTop);
           const frames = [];
           for (let t = -clipLen / 2; t <= clipLen / 2 + 1e-9; t += clipLen / 2) frames.push(frameAtArc(ch, uu + t));
           append(pieces[pieceOf[ch.node[k]]].mesh, sweep(frames, prof));
@@ -360,7 +371,7 @@ export function buildFrame(rope, o) {
     parts,
     stats: {
       pieces: pieces.length, ears: ears.length, sleeves: sleeves.length, clips: clipCount,
-      cuts: cuts.size, height: 2 * H2, minDepth: 2 * minH2, stacks, wall: w, ribW, clipTop,
+      cuts: cuts.size, height: ribHi - ribLo, minDepth: ribMin, clipDepth: 2 * Hc, stacks, wall: w, ribW, clipTop,
     },
   };
 
@@ -395,24 +406,25 @@ export function buildFrame(rope, o) {
       return fr;
     };
     // chords and solid stretches
-    append(mesh, sweep(along(uA, uB), band(-H2, -H2 + web)));
-    append(mesh, sweep(along(uA, uB), band(H2 - web, H2)));
+    append(mesh, sweep(along(uA, uB), band(ribLo, ribLo + web)));
+    append(mesh, sweep(along(uA, uB), band(ribHi - web, ribHi)));
     for (const [s0, s1] of solid) {
       const a0 = Math.max(uA, s0), a1 = Math.min(uB, s1);
       if (a1 - a0 <= 0.5) continue;
-      let m = sweep(along(a0, a1), band(-H2, H2));
-      if (signedVolume(m) <= 0) m = sweep(along(Math.max(uA, a0 - cell), Math.min(uB, a1 + cell)), band(-H2, H2)); // on a cusp: widen
+      let m = sweep(along(a0, a1), band(ribLo, ribHi));
+      if (signedVolume(m) <= 0) m = sweep(along(Math.max(uA, a0 - cell), Math.min(uB, a1 + cell)), band(ribLo, ribHi)); // on a cusp: widen
       if (signedVolume(m) > 0) append(mesh, m);
     }
     // flat-top hexagons with side `cell`, two rows over the inner height
     const vIn = H2 - web;
     const lo = uA, hi = uB;
-    if (hi - lo < 2 * cell) { append(mesh, sweep(along(uA, uB), band(-H2, H2))); return; }
+    // too short, or the rib too shallow for a web: solid
+    if (hi - lo < 2 * cell || vIn < 1.5 * web) { append(mesh, sweep(along(uA, uB), band(ribLo, ribHi))); return; }
     const edges = new Map();
     const hx = 1.5 * cell, hy = Math.sqrt(3) * cell;
     for (let i = -1; i * hx <= hi - lo + cell; i++) {
       for (let j = -2; j <= 2; j++) {
-        const cu = lo + i * hx, cv = (j + (i & 1 ? 0.5 : 0)) * hy;
+        const cu = lo + i * hx, cv = ribMid + (j + (i & 1 ? 0.5 : 0)) * hy;
         for (let k = 0; k < 6; k++) {
           const a0 = (k * Math.PI) / 3, a1 = ((k + 1) * Math.PI) / 3;
           const p = [cu + cell * Math.cos(a0), cv + cell * Math.sin(a0)], q = [cu + cell * Math.cos(a1), cv + cell * Math.sin(a1)];
@@ -428,7 +440,7 @@ export function buildFrame(rope, o) {
     const nodes = new Map();
     const folded = []; // u ranges where the path bends so sharply that the rib folds over: kept solid
     for (const [p, q] of edges.values()) {
-      const c = clipSeg(p, q, lo, hi, -vIn, vIn);
+      const c = clipSeg(p, q, lo, hi, ribMid - vIn, ribMid + vIn);
       if (!c) continue;
       const [[u0, v0], [u1, v1]] = c;
       const L = Math.hypot(u1 - u0, v1 - v0);
@@ -436,7 +448,7 @@ export function buildFrame(rope, o) {
       const nu = (-(v1 - v0) / L) * (web / 2), nv = ((u1 - u0) / L) * (web / 2);
       addPrism([[u0 - nu, v0 - nv], [u1 - nu, v1 - nv], [u1 + nu, v1 + nv], [u0 + nu, v0 + nv]]);
       for (const [u, v] of [p, q]) {
-        if (u < lo - web || u > hi + web || Math.abs(v) > vIn + 1e-6) continue;
+        if (u < lo - web || u > hi + web || Math.abs(v - ribMid) > vIn + 1e-6) continue;
         nodes.set(Math.round(u * 100) + "," + Math.round(v * 100), [u, v]);
       }
     }
@@ -447,14 +459,14 @@ export function buildFrame(rope, o) {
       addPrism(hex);
     }
     for (const [a0, a1] of folded) {
-      const fill = sweep(along(Math.max(uA, a0 - cell), Math.min(uB, a1 + cell)), band(-H2, H2));
+      const fill = sweep(along(Math.max(uA, a0 - cell), Math.min(uB, a1 + cell)), band(ribLo, ribHi));
       if (signedVolume(fill) > 0) append(mesh, fill);
     }
 
     // 2D polygon in (u along the path, v depth), counter-clockwise, extruded
     // through the rib width; clipped to the piece and the rib depth first
     function addPrism(poly) {
-      poly = clipPoly(poly, uA, uB, -H2, H2);
+      poly = clipPoly(poly, uA, uB, ribLo, ribHi);
       if (poly.length < 3 || Math.abs(area2(poly)) < 1e-3) return;
       if (area2(poly) < 0) poly.reverse();
       const n = poly.length, m = { pos: [], idx: [] };
@@ -518,7 +530,7 @@ export function buildFrame(rope, o) {
     if (!low) return null;
     const f = chainFrame(low.ch, low.k);
     const bottom = low.p[1] + Math.min(-(ri + ribW) * f.s[1], ro * f.s[1]) - 0.3; // lowest frame point (Y) minus clearance
-    const zin = Math.max(H2, clipTop) + 0.4, wall = 3, wallH = 15, base = 3, plateT = 4;
+    const zin = Math.max(-ribLo, ribHi, clipTop) + 0.4, wall = 3, wallH = 15, base = 3, plateT = 4;
     // overall drawing size for the plate
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     chains.forEach(ch => ch.pts.forEach(p => { minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]); minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); }));
@@ -543,7 +555,7 @@ export function buildFrame(rope, o) {
  * prints without supports with ν up. Bottom flush with the rib (ν = -H2),
  * back merged into the rib (σ = sL).
  */
-function clipProfile(ri, w, e, cz, a, H2, sL) {
+function clipProfile(ri, w, e, cz, a, H2, sL, ribTop = null) {
   const ro = ri + w, top = cz + e, bot = cz - e;
   const cav = [];
   const put = p => { const q = cav[cav.length - 1]; if (!q || Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-6) cav.push(p); };
@@ -582,7 +594,26 @@ function clipProfile(ri, w, e, cz, a, H2, sL) {
   vBo = Math.max(vBo, -H2 + w);
   // flat top just above the cavity's pointed roof and the upper lip
   const vTop = Math.max(vTo + w, top + ri * Math.SQRT2 + w);
-  return [[ro, vTo], [ro, vTop], [sL, vTop], [sL, -H2], [ro, -H2], [ro, vBo], ...inner];
+  if (ribTop === null) return [[ro, vTo], [ro, vTop], [sL, vTop], [sL, -H2], [ro, -H2], [ro, vBo], ...inner];
+
+  // Over a shallow rib the back is not a square block: the outside follows the
+  // rope with an even wall (a teardrop, so it still prints without supports)
+  // and slopes straight down onto the rib's top edge. Convex hull of those
+  // outer points, walked from the top of the lip round to the bed.
+  const pts = [[ro, vTo + w], [sL, ribTop], [sL, -H2], [ro, -H2], [0, top + ro * Math.SQRT2]];
+  for (let k = 0; k <= 24; k++) {
+    const t = (k / 24) * 2 * Math.PI, x = ro * Math.cos(t);
+    const yt = top + ro * Math.sin(t), yb = bot + ro * Math.sin(t);
+    if (x <= 1e-9 || yt >= vTo + w) { if (t <= Math.PI / 4 + 1e-9 || t >= (3 * Math.PI) / 4 - 1e-9) pts.push([x, yt]); }
+    if (x <= 1e-9) pts.push([x, yb]);
+  }
+  const hull = convexHull(pts);
+  const at = q => hull.findIndex(p => Math.abs(p[0] - q[0]) < 1e-9 && Math.abs(p[1] - q[1]) < 1e-9);
+  const i0 = at([ro, vTo + w]), i1 = at([sL, -H2]);
+  if (i0 < 0 || i1 < 0) return [[ro, vTo], [ro, vTop], [sL, vTop], [sL, -H2], [ro, -H2], [ro, vBo], ...inner];
+  const chain = [];
+  for (let k = i0; ; k = (k + 1) % hull.length) { chain.push(hull[k]); if (k === i1) break; }
+  return [[ro, vTo], ...chain, [ro, -H2], [ro, vBo], ...inner];
 }
 
 // ---------- graph helpers ----------
