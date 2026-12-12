@@ -250,6 +250,22 @@ function computeFrame() {
     frame = { error: err.message };
   }
   if (window.__lightrope) window.__lightrope.frame = frame;
+  showRibDepth();
+}
+
+// tell what depth the rib really got: values below the minimum for this rope are raised
+function showRibDepth() {
+  const el = $('ribDepthNote');
+  if (!el) return;
+  const s = frame && !frame.error ? frame.stats : null;
+  if (!s) { el.textContent = ''; el.classList.remove('warn'); return; }
+  const got = Math.round(s.height), min = Math.round(s.minDepth), asked = settings.ribDepth;
+  const why = s.stacks ? 'room for two stacked strands' : 'one rope plus walls';
+  const tooSmall = asked > 0 && asked < s.minDepth - 0.05;
+  el.classList.toggle('warn', tooSmall);
+  el.textContent = tooSmall
+    ? `→ ${got} mm: this rope needs at least ${min} mm (${why}), so ${asked} mm is not possible.`
+    : `→ ${got} mm (minimum ${min} mm: ${why}). Depth points toward you in the 3D view; rotate it to see it.`;
 }
 
 // build the frame if the frame view is open and it is out of date

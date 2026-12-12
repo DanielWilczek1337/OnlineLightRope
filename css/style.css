@@ -136,3 +136,5 @@ body.view-frame #canvasWrap { min-height: 45vh; }
 .zoomBtns button:first-child { border-radius: 6px 0 0 6px; }
 .zoomBtns button:last-child { border-radius: 0 6px 6px 0; padding: 0 8px; }
 #panel label.check { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+
+#ribDepthNote.warn { color: #c0392b; }
