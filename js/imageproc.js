@@ -169,6 +169,12 @@ export function skeletonize(bin, w, h, { filledToOutline = true, filledFactor = 
     let maxD = 0;
     for (const p of c.pixels) if (dt[p] > maxD) maxD = dt[p];
     if (maxD < Math.max(3, filledFactor * half)) continue;
+    // a filled shape is wide all over (an eye dot); a brush stroke that only
+    // swells in places is long compared with its area, so it stays a line
+    let skelPx = 0;
+    for (const p of c.pixels) if (skel[p]) skelPx++;
+    const meanHalf = c.pixels.length / (2 * Math.max(1, skelPx));
+    if (meanHalf < filledFactor * half) continue;
     filledCount++;
     for (const p of c.pixels) work[p] = 0;
     if (filledToOutline) drawRing(work, w, h, c, Math.max(2, Math.round(half)));

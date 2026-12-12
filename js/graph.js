@@ -133,15 +133,22 @@ export function mergeDegree2(g) {
   g.nodes.forEach((n, i) => { if (!d[i]) n.removed = true; });
 }
 
-/** Remove short dangling branches (thinning artefacts) and tiny isolated pieces. */
-export function prune(g, spurLen, minPieceLen) {
+/**
+ * Remove short dangling branches (thinning artefacts) and tiny isolated pieces.
+ * `halfAt(x, y)` (optional) gives the local stroke half width: where a brush
+ * stroke swells, thinning leaves longer spurs, so the limit grows with it.
+ */
+export function prune(g, spurLen, minPieceLen, halfAt = null) {
   for (let round = 0; round < 3; round++) {
     const d = degrees(g);
     let any = false;
     for (const e of g.edges) {
       if (e.removed || e.a === e.b) continue;
       const da = d[e.a], db = d[e.b];
-      if (((da === 1 && db >= 3) || (db === 1 && da >= 3)) && e.len < spurLen) { e.removed = true; any = true; }
+      if (!((da === 1 && db >= 3) || (db === 1 && da >= 3))) continue;
+      const j = g.nodes[da >= 3 ? e.a : e.b];
+      const limit = halfAt ? Math.max(spurLen, 2.5 * halfAt(j.x, j.y)) : spurLen;
+      if (e.len < limit) { e.removed = true; any = true; }
     }
     mergeDegree2(g);
     if (!any) break;
@@ -244,4 +251,44 @@ export function compact(g) {
   g.nodes.forEach((n, i) => { if (!n.removed) { map.set(i, nodes.length); nodes.push({ x: n.x, y: n.y }); } });
   const edges = g.edges.filter(e => !e.removed).map(e => ({ ...e, a: map.get(e.a), b: map.get(e.b) }));
   return { nodes, edges };
+}
+
+/**
+ * Close small gaps in the drawing: pair up free line ends (degree 1) that lie
+ * within `tol` of each other, nearest pairs first, and join each pair with a
+ * short straight line. Brush drawings often stop a hair short of the line they
+ * meet; without this every such gap costs a turn-around or a retrace.
+ * Returns the number of gaps closed.
+ */
+export function closeGaps(g, tol) {
+  const d = degrees(g);
+  const ends = [];
+  g.nodes.forEach((n, i) => { if (!n.removed && d[i] === 1) ends.push(i); });
+  // which edge each free end belongs to (to skip joining both ends of one short stroke)
+  const edgeOf = new Map();
+  g.edges.forEach((e, k) => { if (!e.removed) { edgeOf.set(e.a, k); edgeOf.set(e.b, k); } });
+  const pairs = [];
+  for (let i = 0; i < ends.length; i++) {
+    for (let j = i + 1; j < ends.length; j++) {
+      const a = g.nodes[ends[i]], b = g.nodes[ends[j]];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (dist > tol) continue;
+      const k = edgeOf.get(ends[i]);
+      if (k === edgeOf.get(ends[j]) && g.edges[k].len < 4 * tol) continue;
+      pairs.push({ i: ends[i], j: ends[j], dist });
+    }
+  }
+  pairs.sort((p, q) => p.dist - q.dist);
+  const used = new Set();
+  let closed = 0;
+  for (const p of pairs) {
+    if (used.has(p.i) || used.has(p.j)) continue;
+    used.add(p.i); used.add(p.j);
+    const a = g.nodes[p.i], b = g.nodes[p.j];
+    const pts = [[a.x, a.y], [b.x, b.y]];
+    g.edges.push({ a: p.i, b: p.j, pts, len: polyLength(pts), kind: 'line', gap: true });
+    closed++;
+  }
+  if (closed) mergeDegree2(g);
+  return closed;
 }

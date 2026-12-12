@@ -1,6 +1,6 @@
 // Image -> line graph -> rope route, with user exclusions and start options.
-import { toBinary, skeletonize } from './imageproc.js';
-import { buildGraph, prune, mergeDegree2, nearestEdgePoint, splitEdge, bridgeComponents, compact, degrees } from './graph.js';
+import { toBinary, skeletonize, distanceTransform } from './imageproc.js';
+import { buildGraph, prune, mergeDegree2, nearestEdgePoint, splitEdge, bridgeComponents, compact, degrees, closeGaps } from './graph.js';
 import { solveRoute, routeCost } from './route.js';
 
 /**
@@ -16,7 +16,16 @@ export function analyse(imageData, opts) {
 
   const g = buildGraph(skel, w, h);
   const spur = opts.spurPx ?? Math.max(4, Math.round(strokeHalfWidth * 4));
-  prune(g, spur, spur * 3);
+  const dt = distanceTransform(bin, w, h);
+  const halfAt = (x, y) => { // thickest stroke half width within 3 px
+    let m = 0;
+    for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+      const X = Math.round(x) + dx, Y = Math.round(y) + dy;
+      if (X >= 0 && Y >= 0 && X < w && Y < h && dt[Y * w + X] > m) m = dt[Y * w + X];
+    }
+    return m;
+  };
+  prune(g, spur, spur * 3, halfAt);
 
   // full graph before exclusions (for display and click hit-testing)
   const fullGraph = compact(structuredClone(g));
@@ -36,6 +45,8 @@ export function analyse(imageData, opts) {
   if (!lineEdges.length) return { w, h, bin, skel, fullGraph, excluded, empty: true, strokeHalfWidth, filledCount, spur };
 
   const bbox = bboxOf(lineEdges);
+  // free ends closer than this are joined as one line (brush strokes that stop just short)
+  const gapCount = closeGaps(g, Math.max(12, 4 * spur));
   const bridgeCount = bridgeComponents(g).length;
 
   // choose start
@@ -45,7 +56,7 @@ export function analyse(imageData, opts) {
   } else {
     startInfo = { pick: lowestPoint(g, bbox) };
   }
-  let chosen = splitAt(g, startInfo.pick);
+  let chosen = splitAt(g, startInfo.pick, spur);
   let candidates = [];
 
   if (opts.startMode === 'cheapest') {
@@ -68,7 +79,7 @@ export function analyse(imageData, opts) {
   const s = map.get(chosen.s);
   const route = solveRoute(graph, s);
   return {
-    w, h, bin, skel, fullGraph, graph, excluded, route, bbox, bridgeCount,
+    w, h, bin, skel, fullGraph, graph, excluded, route, bbox, bridgeCount, gapCount,
     strokeHalfWidth, filledCount, spur, candidates,
     start: graph.nodes[s], end: graph.nodes[route.end],
   };
@@ -98,8 +109,17 @@ function lowestPoint(g, bbox) {
   return best;
 }
 
-function splitAt(g, pick) {
-  const s = splitEdge(g, pick.edge, pick.idx);
+function splitAt(g, pick, snap = 0) {
+  // a start just short of a line end would leave a tiny stub to run out and back: use the end
+  const pts = g.edges[pick.edge].pts;
+  let idx = pick.idx;
+  if (snap > 0) {
+    let dA = 0, dB = 0;
+    for (let i = 1; i <= idx; i++) dA += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    for (let i = idx + 1; i < pts.length; i++) dB += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    if (dA <= snap && dA <= dB) idx = 0; else if (dB <= snap) idx = pts.length - 1;
+  }
+  const s = splitEdge(g, pick.edge, idx);
   g.nodes[s].keep = true;
   return { s };
 }
