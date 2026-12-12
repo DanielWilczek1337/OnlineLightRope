@@ -26,7 +26,12 @@ export function buildFrame(rope, o) {
   const w = Math.max(o.nozzle * o.wallLines, 2 * o.nozzle); // wall thickness
   const ri = r + c, ro = ri + w;
   const ribW = Math.max(2 * o.nozzle, o.ribW ?? Math.max(4, 3 * w)); // rib (backbone) width beside the rope
-  const H2 = ropeD + c + w;                       // half height of the rib (fits two stacked ropes)
+  // half depth of the rib: room for two stacked ropes only where the rope ever
+  // stacks (retraced lines, depth loops); otherwise one rope plus the wall.
+  // A larger ribDepth (mm, 0 = auto) makes it stiffer.
+  const stacks = rope.layers.some(l => l !== 0);
+  const minH2 = stacks ? ropeD + c + w : ri + w;
+  const H2 = Math.max(minH2, (o.ribDepth || 0) / 2);
   const web = Math.max(3 * o.nozzle, w);          // strut / chord thickness of the hollow (honeycomb) rib
   const cell = (H2 - web) / Math.sqrt(3);         // hexagon side: two rows of hexagons over the rib depth
   const a = Math.max(0.3, Math.min(0.98, o.snapPct / 100)) * r; // half slot opening
@@ -355,7 +360,7 @@ export function buildFrame(rope, o) {
     parts,
     stats: {
       pieces: pieces.length, ears: ears.length, sleeves: sleeves.length, clips: clipCount,
-      cuts: cuts.size, height: 2 * H2, wall: w, ribW, clipTop,
+      cuts: cuts.size, height: 2 * H2, minDepth: 2 * minH2, stacks, wall: w, ribW, clipTop,
     },
   };
 

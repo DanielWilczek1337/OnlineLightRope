@@ -12,7 +12,7 @@ const MAX_SIDE = 1200; // working resolution cap (px)
 const DEFAULTS = {
   threshold: 128, filled: 'outline', spurPx: null,
   heightMm: 300, startMode: 'lowest', bandPct: 10,
-  ropeD: 13, bendR: 30, forceSmooth: false, nozzle: 0.4, wallLines: 3, snapPct: 85, clipSpacing: 40, ribW: 4, hexWeb: false,
+  ropeD: 13, bendR: 30, forceSmooth: false, nozzle: 0.4, wallLines: 3, snapPct: 85, clipSpacing: 40, ribW: 4, ribDepth: 0, hexWeb: false,
   bedX: 220, bedY: 220, bedZ: 250, view: 'rope',
 };
 const settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('lightrope.settings') || '{}') };
@@ -32,7 +32,7 @@ function bindNumber(id, key, onChange) {
   el.value = settings[key];
   el.addEventListener('change', () => {
     const v = parseFloat(el.value);
-    if (!Number.isFinite(v) || v <= 0) { el.value = settings[key]; return; }
+    if (!Number.isFinite(v) || v < 0 || (v === 0 && key !== 'ribDepth')) { el.value = settings[key]; return; } // rib depth 0 = auto
     settings[key] = v; save(); onChange && onChange();
   });
 }
@@ -77,7 +77,7 @@ function initControls() {
   bindNumber('bendR', 'bendR', scheduleRope);
   $('forceSmooth').checked = settings.forceSmooth;
   $('forceSmooth').addEventListener('change', e => { settings.forceSmooth = e.target.checked; save(); scheduleRope(); });
-  for (const k of ['nozzle', 'wallLines', 'snapPct', 'clipSpacing', 'ribW', 'bedX', 'bedY', 'bedZ']) bindNumber(k, k, () => { frame = null; scheduleFrame(); });
+  for (const k of ['nozzle', 'wallLines', 'snapPct', 'clipSpacing', 'ribW', 'ribDepth', 'bedX', 'bedY', 'bedZ']) bindNumber(k, k, () => { frame = null; scheduleFrame(); });
   $('hexWeb').checked = settings.hexWeb;
   $('hexWeb').addEventListener('change', e => { settings.hexWeb = e.target.checked; save(); frame = null; scheduleFrame(); });
   $('zipBtn').addEventListener('click', downloadZip);
@@ -238,7 +238,7 @@ function computeFrame() {
   try {
     frame = buildFrame(rope, {
       nozzle: settings.nozzle, wallLines: settings.wallLines, snapPct: settings.snapPct,
-      clipSpacing: settings.clipSpacing, ribW: settings.ribW, hexWeb: settings.hexWeb, bed: bed(),
+      clipSpacing: settings.clipSpacing, ribW: settings.ribW, ribDepth: settings.ribDepth, hexWeb: settings.hexWeb, bed: bed(),
     });
     for (const p of frame.parts) {
       p.print = layFlat(p.mesh, p.down, bed());
@@ -380,7 +380,7 @@ function renderStats() {
       card(`${s.sleeves}`, 'Joint sleeves (push on sideways, glue)'),
       card(`${s.ears}`, 'Ears for the depth loops'),
       card(`${s.clips}`, `Snap clips (every ~${settings.clipSpacing} mm)`),
-      card(`${+s.ribW.toFixed(1)} × ${Math.round(s.height)} mm`, `Rib width × depth (wall ${s.wall.toFixed(1)} mm)`),
+      card(`${+s.ribW.toFixed(1)} × ${Math.round(s.height)} mm`, `Rib width × depth (${s.stacks ? 'room for stacked strands' : 'single rope'}, min ${Math.round(s.minDepth)} mm; wall ${s.wall.toFixed(1)} mm)`),
       card(m(rope.stats.total), 'Rope length needed'),
       card(Math.round(frame.ms) + ' ms', 'Compute time'),
     ].join('');
