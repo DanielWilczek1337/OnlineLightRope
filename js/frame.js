@@ -14,6 +14,16 @@
 //  - ears: one per line end, holding the depth loop. Printed flat on their side.
 //  - joint sleeves: U-channels sliding over the rib at every cut / ear joint.
 //  - stand: base plate with a cradle at the lowest point (power inlet).
+//
+// Clipless (tape) mode: for lights with adhesive tape. The rib becomes a flat
+// band centred under the light (tape width + 1 mm each side) whose front face
+// is the gluing surface; no clips; sleeves are U-channels pushed on from the
+// back and open to the front, so the tape runs over the joints undisturbed.
+// With tapeFace 'side' the light is glued onto the side wall of a rib standing
+// beside it (lit front and back). The rib goes on the inside of enclosed
+// shapes (where both sides are enclosed: where there is more room; open lines:
+// the concave side). Spots where the rib has no room, or must change sides
+// (passing behind the light there), are returned as problems.
 
 import { newMesh, append, sweep, box, cross, unit, sub, fitRatio, triangulate, area2, convexHull } from './mesh.js';
 
@@ -38,9 +48,19 @@ export function buildFrame(rope, o) {
   const web = Math.max(3 * o.nozzle, w);          // strut / chord thickness of the hollow (honeycomb) rib
   const ribMin = Math.max(4, 2 * web + 1);        // shallowest rib that still prints solidly
   const want = o.ribDepth || 0;
+  const tape = !!o.tape;
+  const sideMode = tape && o.tapeFace === 'side';
+  const tapeHalf = (o.tapeW > 0 ? o.tapeW : ropeD) / 2 + 1; // band half width: light + 1 mm each side
   let ribLo = -Hc, ribHi = Hc;
-  if (want >= 2 * Hc) { ribLo = -want / 2; ribHi = want / 2; }
+  if (sideMode) { const D = Math.max(o.tapeW > 0 ? o.tapeW : ropeD, 2 * (r + c) + 2 * w, want); ribLo = -D / 2; ribHi = D / 2; }
+  else if (tape) { ribHi = -r; ribLo = ribHi - Math.max(ribMin, want || 8); } // band behind the light, front face = glue face // band behind the light, front face = glue face
+  else if (want >= 2 * Hc) { ribLo = -want / 2; ribHi = want / 2; }
   else if (want > 0) ribHi = ribLo + Math.max(ribMin, want);
+  // sideways extent of the rib: beside the rope (clips) or centred under it (tape)
+  const BS0 = sideMode ? -(r + ribW) : tape ? -tapeHalf : -(ri + ribW), BS1 = sideMode ? -r : tape ? tapeHalf : -ri;
+  let ribS0 = BS0, ribS1 = BS1;   // current side (mirrored where the rib runs on the other side of the light)
+  const setSide = sg => { ribS0 = sg > 0 ? BS0 : -BS1; ribS1 = sg > 0 ? BS1 : -BS0; };
+  const mirror = prof => prof.map(([x, y]) => [-x, y]).reverse();
   const H2 = (ribHi - ribLo) / 2, ribMid = (ribLo + ribHi) / 2;
   const cell = (H2 - web) / Math.sqrt(3);         // hexagon side: two rows of hexagons over the rib depth
   const a = Math.max(0.3, Math.min(0.98, o.snapPct / 100)) * r; // half slot opening
@@ -54,16 +74,23 @@ export function buildFrame(rope, o) {
   const Pxy = i => [rope.xs[i], -rope.ys[i], 0];          // projected onto the picture plane
 
   // ---- profiles ----
-  const ribProfile = [[-(ri + ribW), ribLo], [-ri, ribLo], [-ri, ribHi], [-(ri + ribW), ribHi]];
+  const ribProfile = [[ribS0, ribLo], [ribS1, ribLo], [ribS1, ribHi], [ribS0, ribHi]];
   const ribTop = ribHi < Hc - 0.05 ? ribHi : null; // shallow strip: clip backs are rounded down onto it
   const clipSingle = clipProfile(ri, w, 0, 0, a, -ribLo, -(ri + ribW), ribTop);
   const clipStacked = clipProfile(ri, w, h, 0, a, -ribLo, -(ri + ribW), ribTop);
-  const sleeveProfile = (() => {
-    const b0 = -(ri + ribW) - cs - sleeveW, s1 = -ri - 0.5, in0 = -(ri + ribW) - cs;
+  const sleeveProfile = tape && !sideMode ? (() => {
+    // U around the band's back and sides, open to the front; side walls stop
+    // 0.5 mm short of the glue face so the tape lies flat over the joint
+    const A0 = ribS0 - cs - sleeveW, A1 = ribS1 + cs + sleeveW, I0 = ribS0 - cs, I1 = ribS1 + cs;
+    const B0 = ribLo - cs - sleeveW, iB = ribLo - cs, F = ribHi - 0.5;
+    return [[A0, B0], [A1, B0], [A1, F], [I1, F], [I1, iB], [I0, iB], [I0, F], [A0, F]];
+  })() : (() => {
+    const b0 = BS0 - cs - sleeveW, s1 = BS1 - 0.5, in0 = BS0 - cs;
     const T0 = ribLo - cs - sleeveW, T1 = ribHi + cs + sleeveW, i0 = ribLo - cs, i1 = ribHi + cs;
     return [[b0, T0], [s1, T0], [s1, i0], [in0, i0], [in0, i1], [s1, i1], [s1, T1], [b0, T1]];
   })();
-  const clipTop = Math.max(...clipStacked.map(p => p[1]));
+  const clipTop = tape ? ribHi : Math.max(...clipStacked.map(p => p[1]));
+  const crossProfile = [[-(r + ribW), ribLo], [r + ribW, ribLo], [r + ribW, -(r + c)], [-(r + ribW), -(r + c)]]; // passes behind the light
 
   // ---- which rope points belong to what ----
   // depth loops -> ears; the last neckLen of the front strand before each loop is the ear's neck
@@ -106,17 +133,20 @@ export function buildFrame(rope, o) {
   chains.forEach((ch, ci) => ch.pts.forEach((_, k) => { ch.node = ch.node || []; ch.node[k] = nodes.length; nodes.push({ ci, k }); }));
   // Footprint beside the rope: the rib side (-σ) reaches ri + ribW, the open
   // side (+σ) reaches ro (clip lips). A joint sleeve adds cs + sleeveW on the rib side.
-  const ext = { rib: ri + ribW, open: ro, sleeve: ri + ribW + cs + sleeveW };
+  const ext = sideMode ? { rib: r + ribW, open: r + 0.5, sleeve: r + ribW + cs + sleeveW } : tape ? { rib: tapeHalf, open: tapeHalf, sleeve: tapeHalf + cs + sleeveW } : { rib: ri + ribW, open: ro, sleeve: ri + ribW + cs + sleeveW };
   const near = spatialPairs(chains, nodes, ext.sleeve + ext.rib + 1.5,
     (ch, k) => chainFrame(ch, k).s);
+  const ribSign = new Int8Array(nodes.length).fill(1); // +1: rib on -σ (left of travel), -1: on +σ
+  const problems = [];
+  if (sideMode) chooseSides();
   const links = [];
   const linkedNode = new Uint8Array(nodes.length);  // frame touches another part of the frame here
   const crowded = new Uint8Array(nodes.length);     // no room for a joint sleeve here
   for (const pr of near) {
-    const eA = pr.sideA < 0 ? ext.rib : ext.open, eB = pr.sideB < 0 ? ext.rib : ext.open;
+    const eA = pr.sideA * ribSign[pr.p] < 0 ? ext.rib : ext.open, eB = pr.sideB * ribSign[pr.q] < 0 ? ext.rib : ext.open;
     if (pr.d < eA + eB + 1) { links.push([pr.p, pr.q]); linkedNode[pr.p] = 1; linkedNode[pr.q] = 1; }
-    if (pr.d < (pr.sideA < 0 ? ext.sleeve : ext.open) + eB + 1) crowded[pr.p] = 1;
-    if (pr.d < (pr.sideB < 0 ? ext.sleeve : ext.open) + eA + 1) crowded[pr.q] = 1;
+    if (pr.d < (pr.sideA * ribSign[pr.p] < 0 || (tape && !sideMode) ? ext.sleeve : ext.open) + eB + 1) crowded[pr.p] = 1;
+    if (pr.d < (pr.sideB * ribSign[pr.q] < 0 || (tape && !sideMode) ? ext.sleeve : ext.open) + eA + 1) crowded[pr.q] = 1;
   }
 
   // candidate cuts: straight, isolated, level, away from chain ends and links
@@ -131,6 +161,7 @@ export function buildFrame(rope, o) {
   });
   function cutOk(ch, k) {
     const u = ch.cum[k], half = sleeveLen / 2 + 4;
+    if (ch.switches && ch.switches.some(su => Math.abs(su - u) < half + 6)) return false;
     let lo = k, hi = k;
     while (lo > 0 && u - ch.cum[lo] < half) lo--;
     while (hi < ch.pts.length - 1 && ch.cum[hi] - u < half) hi++;
@@ -151,7 +182,7 @@ export function buildFrame(rope, o) {
     return rope.layers[gi] === 0 ? z < 0.6 : Math.abs(z - h) < 0.6;
   }
 
-  const margin = ri + ribW;
+  const margin = Math.max(-BS0, BS1, -ribS0, ribS1);
   const cuts = new Set(); // node id k: cut between node k and k+1 of the same chain
   const comps = () => components(nodes.length, chains, links, cuts);
   const ratioOf = members => fitRatio(members.map(n => chains[nodes[n].ci].pts[nodes[n].k]), margin, bed);
@@ -265,10 +296,27 @@ export function buildFrame(rope, o) {
     const chainEndsAtEar = loops.some(lp => lp.n0 === ch.idx[ch.idx.length - 1] + 1);
     for (const [k0, k1] of segs) {
       const piece = pieces[pieceOf[ch.node[Math.min(k1, k0 + 1)]]];
+      // runs of constant rib side; where the side changes, a short bridge passes behind the light
+      const runs = [];
+      let rs = k0;
+      for (let k = k0; k < k1; k++) {
+        if (ribSign[ch.node[k + 1]] !== ribSign[ch.node[k]]) {
+          runs.push([rs, k + 1, ribSign[ch.node[k]]]);
+          const u = ch.cum[k + 1], L = ribW / 2 + 1.5;
+          append(piece.mesh, sweep([frameAtArc(ch, u - L), frameAtArc(ch, u), frameAtArc(ch, u + L)], crossProfile));
+          rs = k + 1;
+        }
+      }
+      runs.push([rs, k1, ribSign[ch.node[k1]]]);
       if (!o.hexWeb) {
-        const frames = [];
-        for (let k = k0; k <= k1; k++) frames.push(chainFrame(ch, k));
-        append(piece.mesh, sweep(frames, ribProfile));
+        for (const [a0, a1, sg] of runs) {
+          if (a1 <= a0) continue;
+          setSide(sg);
+          const frames = [];
+          for (let k = a0; k <= a1; k++) frames.push(chainFrame(ch, k));
+          append(piece.mesh, sweep(frames, [[ribS0, ribLo], [ribS1, ribLo], [ribS1, ribHi], [ribS0, ribHi]]));
+        }
+        setSide(1);
         continue;
       }
       // hollow rib: solid where a sleeve sits (cuts, joint to an ear), short solid
@@ -283,7 +331,13 @@ export function buildFrame(rope, o) {
         solid.push([ch.cum[k] - 3, ch.cum[e] + 3]);
         k = e;
       }
-      hexRib(ch, uA, uB, solid, piece.mesh);
+      for (const sw of ch.switches || []) solid.push([sw - 6, sw + 6]);
+      for (const [a0, a1, sg] of runs) {
+        if (a1 <= a0) continue;
+        setSide(sg);
+        hexRib(ch, ch.cum[a0], ch.cum[a1], solid, piece.mesh);
+      }
+      setSide(1);
     }
     // joint sleeves at cuts
     for (let k = 0; k < ch.pts.length; k++) {
@@ -291,7 +345,7 @@ export function buildFrame(rope, o) {
       sleeves.push(sleeveAt(ch, ch.cum[k]));
     }
     // dark channel along links
-    for (let k = 0; k < ch.pts.length; k++) {
+    for (let k = 0; k < ch.pts.length && !tape; k++) {
       if (rope.kinds[ch.idx[k]] !== K_BRIDGE) continue;
       let e = k; while (e + 1 < ch.pts.length && rope.kinds[ch.idx[e + 1]] === K_BRIDGE) e++;
       const k0 = Math.max(0, k - 1), k1 = Math.min(ch.pts.length - 1, e + 1);
@@ -307,7 +361,7 @@ export function buildFrame(rope, o) {
     // chain ends next to an ear: the joint sleeve covers the end
     const endsAtEar = loops.some(lp => lp.n0 === ch.idx[ch.idx.length - 1] + 1);
     if (endsAtEar) blocked.push([ch.length - sleeveLen / 2 - 3, ch.length + 1]);
-    for (let u = o.clipSpacing / 2; u < ch.length - 8; u += o.clipSpacing) {
+    for (let u = o.clipSpacing / 2; u < ch.length - 8 && !tape; u += o.clipSpacing) {
       let placed = false;
       for (let shift = 0; shift <= o.clipSpacing / 2 && !placed; shift += 2) {
         for (const sgn of shift ? [1, -1] : [1]) {
@@ -350,7 +404,7 @@ export function buildFrame(rope, o) {
     let acc = 0;
     for (let k = 1; k < bulbFrames.length; k++) {
       acc += dist(bulbFrames[k].o, bulbFrames[k - 1].o);
-      if (acc >= o.clipSpacing / 2 && k > 1 && k < bulbFrames.length - 2) {
+      if (!tape && acc >= o.clipSpacing / 2 && k > 1 && k < bulbFrames.length - 2) {
         append(mesh, sweep([bulbFrames[k - 1], bulbFrames[k], bulbFrames[k + 1]], clipSingle));
         clipCount++;
         acc = -o.clipSpacing / 2;
@@ -368,10 +422,12 @@ export function buildFrame(rope, o) {
   sleeves.forEach((s, i) => { s.name = `sleeve-${String(i + 1).padStart(2, '0')}`; });
   const parts = [...pieces, ...ears, ...sleeves.filter(Boolean), ...(stand ? [stand] : [])];
   return {
-    parts,
+    parts, problems,
     stats: {
       pieces: pieces.length, ears: ears.length, sleeves: sleeves.length, clips: clipCount,
-      cuts: cuts.size, height: ribHi - ribLo, minDepth: ribMin, clipDepth: 2 * Hc, stacks, wall: w, ribW, clipTop,
+      cuts: cuts.size, height: ribHi - ribLo, minDepth: ribMin, clipDepth: 2 * Hc, stacks, wall: w, ribW: tape && !sideMode ? 2 * tapeHalf : ribW, clipTop,
+      tape, sideMode, links: rope.kinds.some(k => k === K_BRIDGE),
+      switches: problems.filter(p => p.why === 'side').length, noRoom: problems.filter(p => p.why === 'room').length,
     },
   };
 
@@ -394,7 +450,7 @@ export function buildFrame(rope, o) {
    * slicer merges them.
    */
   function hexRib(ch, uA, uB, solid, mesh) {
-    const band = (v0, v1) => [[-(ri + ribW), v0], [-ri, v0], [-ri, v1], [-(ri + ribW), v1]];
+    const band = (v0, v1) => [[ribS0, v0], [ribS1, v0], [ribS1, v1], [ribS0, v1]];
     // frames from u0 to u1 with the profile's centre moving from v0 to v1 in depth
     const along = (u0, u1, v0 = 0, v1 = 0) => {
       const n = Math.max(1, Math.ceil((u1 - u0) / 3));
@@ -470,7 +526,7 @@ export function buildFrame(rope, o) {
       if (poly.length < 3 || Math.abs(area2(poly)) < 1e-3) return;
       if (area2(poly) < 0) poly.reverse();
       const n = poly.length, m = { pos: [], idx: [] };
-      for (const sg of [-(ri + ribW), -ri]) {
+      for (const sg of [ribS0, ribS1]) {
         for (const [u, v] of poly) {
           const f = frameAtArc(ch, u);
           m.pos.push(f.o[0] + f.s[0] * sg + f.v[0] * v, f.o[1] + f.s[1] * sg + f.v[1] * v, f.o[2] + f.s[2] * sg + f.v[2] * v);
@@ -502,8 +558,118 @@ export function buildFrame(rope, o) {
   function sleeveAt(ch, u) {
     const frames = [];
     for (let t = -sleeveLen / 2; t <= sleeveLen / 2 + 1e-9; t += sleeveLen / 8) frames.push(frameAtArc(ch, u + t));
-    const mesh = sweep(frames, sleeveProfile);
-    return { kind: 'sleeve', mesh, down: scale(frames[4].s, -1) };
+    const sg = ch.node ? ribSign[ch.node[nearestK(ch, u)]] : 1;
+    const mesh = sweep(frames, sg > 0 ? sleeveProfile : mirror(sleeveProfile));
+    return { kind: 'sleeve', mesh, down: tape && !sideMode ? [0, 0, -1] : scale(frames[4].s, -sg) };
+  }
+
+  // Which side of the light each rib point goes (side-glued tape mode).
+  function chooseSides() {
+    // enclosed areas: rasterise the path on a 2 mm grid, flood the outside from the border
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    chains.forEach(ch => ch.pts.forEach(p => { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }));
+    const g = 2, pad = 30;
+    x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
+    const W = Math.ceil((x1 - x0) / g) + 1, H = Math.ceil((y1 - y0) / g) + 1;
+    const block = new Uint8Array(W * H), outside = new Uint8Array(W * H);
+    const cell = (x, y) => [Math.round((x - x0) / g), Math.round((y - y0) / g)];
+    chains.forEach(ch => {
+      for (let k = 1; k < ch.pts.length; k++) {
+        const A = ch.pts[k - 1], B = ch.pts[k], n = Math.max(1, Math.ceil(dist(A, B) / (g / 2)));
+        for (let j = 0; j <= n; j++) {
+          const [cx, cy] = cell(A[0] + ((B[0] - A[0]) * j) / n, A[1] + ((B[1] - A[1]) * j) / n);
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            const X = cx + dx, Y = cy + dy;
+            if (X >= 0 && Y >= 0 && X < W && Y < H) block[Y * W + X] = 1;
+          }
+        }
+      }
+    });
+    const stack = [];
+    for (let X = 0; X < W; X++) { stack.push(X, (H - 1) * W + X); }
+    for (let Y = 0; Y < H; Y++) { stack.push(Y * W, Y * W + W - 1); }
+    while (stack.length) {
+      const i = stack.pop();
+      if (outside[i] || block[i]) continue;
+      outside[i] = 1;
+      const X = i % W, Y = (i / W) | 0;
+      if (X > 0) stack.push(i - 1); if (X < W - 1) stack.push(i + 1);
+      if (Y > 0) stack.push(i - W); if (Y < H - 1) stack.push(i + W);
+    }
+    const inside = (x, y) => {
+      const [X, Y] = cell(x, y);
+      if (X < 0 || Y < 0 || X >= W || Y >= H) return false;
+      return !outside[Y * W + X] && !block[Y * W + X];
+    };
+    // room on each side from the neighbour pairs
+    const roomM = new Float64Array(nodes.length).fill(Infinity), roomP = new Float64Array(nodes.length).fill(Infinity);
+    for (const pr of near) {
+      if (pr.sideA < 0) roomM[pr.p] = Math.min(roomM[pr.p], pr.d); else roomP[pr.p] = Math.min(roomP[pr.p], pr.d);
+      if (pr.sideB < 0) roomM[pr.q] = Math.min(roomM[pr.q], pr.d); else roomP[pr.q] = Math.min(roomP[pr.q], pr.d);
+    }
+    const d0 = r + ribW / 2 + 1, minRun = 40;
+    let cx = 0, cy = 0, cnt = 0;
+    chains.forEach(ch => ch.pts.forEach(p => { cx += p[0]; cy += p[1]; cnt++; }));
+    cx /= cnt || 1; cy /= cnt || 1;
+    chains.forEach(ch => {
+      const n = ch.pts.length, v = new Int8Array(n), open = new Uint8Array(n);
+      for (let k = 0; k < n; k++) {
+        const p = ch.pts[k], sv = chainFrame(ch, k).s, id = ch.node[k];
+        const inM = inside(p[0] - sv[0] * d0, p[1] - sv[1] * d0), inP = inside(p[0] + sv[0] * d0, p[1] + sv[1] * d0);
+        if (inM !== inP) v[k] = inM ? 1 : -1;
+        else if (inM && (roomM[id] !== Infinity || roomP[id] !== Infinity)) v[k] = roomM[id] >= roomP[id] ? 1 : -1;
+        else open[k] = 1;
+      }
+      // open stretches (nothing enclosed on either side, e.g. waves): one side for
+      // the whole stretch, the one facing the rest of the drawing
+      for (let k = 0; k < n; k++) {
+        if (!open[k]) continue;
+        let e = k, vote = 0;
+        while (e < n && open[e]) {
+          const sv = chainFrame(ch, e).s;
+          vote += (cx - ch.pts[e][0]) * sv[0] + (cy - ch.pts[e][1]) * sv[1];
+          e++;
+        }
+        for (let m = k; m < e; m++) v[m] = vote > 0 ? -1 : 1; // centre on +σ: rib on +σ
+        k = e - 1;
+      }
+      // undecided points take the nearest decided side
+      let last = 0;
+      for (let k = 0; k < n; k++) { if (v[k]) last = v[k]; else if (last) v[k] = last; }
+      last = 0;
+      for (let k = n - 1; k >= 0; k--) { if (v[k]) last = v[k]; else if (last) v[k] = last; }
+      for (let k = 0; k < n; k++) if (!v[k]) v[k] = 1;
+      // no flickering: runs shorter than minRun take their neighbours' side
+      for (let guard = 0; guard < 200; guard++) {
+        const runs = [];
+        let st = 0;
+        for (let k = 1; k <= n; k++) if (k === n || v[k] !== v[st]) { runs.push({ a: st, b: k - 1, len: ch.cum[k - 1] - ch.cum[st] }); st = k; }
+        if (runs.length < 2) break;
+        let worst = null;
+        runs.forEach((rn, i) => { if (rn.len < minRun && (!worst || rn.len < worst.rn.len)) worst = { rn, i }; });
+        if (!worst) break;
+        for (let k = worst.rn.a; k <= worst.rn.b; k++) v[k] = -v[k];
+      }
+      ch.switches = [];
+      for (let k = 0; k < n; k++) {
+        ribSign[ch.node[k]] = v[k];
+        if (k > 0 && v[k] !== v[k - 1]) {
+          ch.switches.push(ch.cum[k]);
+          addProblem(ch.pts[k], 'side');
+        }
+      }
+    });
+    // no room: another line (or its light) is closer on the rib side than the rib needs
+    for (const pr of near) {
+      const need = r + ribW + r + 0.3;
+      if (pr.d >= need) continue;
+      if (pr.sideA * ribSign[pr.p] < 0) addProblem(chains[nodes[pr.p].ci].pts[nodes[pr.p].k], 'room');
+      if (pr.sideB * ribSign[pr.q] < 0) addProblem(chains[nodes[pr.q].ci].pts[nodes[pr.q].k], 'room');
+    }
+  }
+  function addProblem(p, why) {
+    if (problems.some(q => q.why === why && Math.hypot(q.x - p[0], q.y - p[1]) < 15)) return;
+    problems.push({ x: p[0], y: p[1], why });
   }
   // sleeve around global rope index gi, built from the projected path around it
   function jointAt(gi) {
@@ -529,7 +695,8 @@ export function buildFrame(rope, o) {
     chains.forEach(ch => ch.pts.forEach((p, k) => { if (!low || p[1] < low.p[1]) low = { p, ch, k }; }));
     if (!low) return null;
     const f = chainFrame(low.ch, low.k);
-    const bottom = low.p[1] + Math.min(-(ri + ribW) * f.s[1], ro * f.s[1]) - 0.3; // lowest frame point (Y) minus clearance
+    const reach = Math.max(-BS0, BS1, tape ? 0 : ro);
+    const bottom = low.p[1] - reach * Math.abs(f.s[1]) - 0.3; // lowest frame point (Y) minus clearance
     const zin = Math.max(-ribLo, ribHi, clipTop) + 0.4, wall = 3, wallH = 15, base = 3, plateT = 4;
     // overall drawing size for the plate
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;

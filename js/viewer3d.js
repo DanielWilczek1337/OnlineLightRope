@@ -76,6 +76,15 @@ export function showFrame(frame, rope, { showRope = true, highlight = null, grid
     mesh.userData.name = p.name;
     group.add(mesh);
   }
+  // problem spots (side-glued tape mode): red = no room for the rib, orange = rib changes side
+  for (const pb of frame.problems || []) {
+    const R = (rope?.ropeD || 13) * 0.9;
+    const m = new THREE.MeshBasicMaterial({ color: pb.why === 'room' ? 0xe0393e : 0xf28c28, transparent: true, opacity: 0.55, depthTest: false });
+    const s = new THREE.Mesh(new THREE.SphereGeometry(R, 16, 12), m);
+    s.position.set(pb.x, pb.y, 0);
+    s.renderOrder = 10;
+    group.add(s);
+  }
   if (showRope && rope) {
     const pts = [];
     for (let i = 0; i < rope.xs.length; i += 2) pts.push(new THREE.Vector3(rope.xs[i], -rope.ys[i], rope.zs[i]));

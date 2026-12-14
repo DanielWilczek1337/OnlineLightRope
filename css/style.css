@@ -138,3 +138,8 @@ body.view-frame #canvasWrap { min-height: 45vh; }
 #panel label.check { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
 
 #ribDepthNote.warn { color: #c0392b; }
+
+/* clipless (tape) mode: hide clip-only inputs, show tape inputs */
+body:not(.tapeMode) #tapeRow, body:not(.tapeMode) #tapeHint { display: none; }
+body.tapeMode #panel .clipOnly { display: none; }
+body.tapeMode.tapeFront #panel .ribWOnly { display: none; }

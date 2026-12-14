@@ -12,7 +12,7 @@ const MAX_SIDE = 1200; // working resolution cap (px)
 const DEFAULTS = {
   threshold: 128, filled: 'outline', spurPx: null,
   heightMm: 300, startMode: 'lowest', bandPct: 10,
-  ropeD: 13, bendR: 30, forceSmooth: false, nozzle: 0.4, wallLines: 3, snapPct: 85, clipSpacing: 40, ribW: 4, ribDepth: 0, hexWeb: false,
+  ropeD: 13, bendR: 30, forceSmooth: false, nozzle: 0.4, wallLines: 3, snapPct: 85, clipSpacing: 40, ribW: 4, ribDepth: 0, hexWeb: false, tape: false, tapeW: 0, tapeFace: 'front',
   bedX: 220, bedY: 220, bedZ: 250, view: 'rope',
 };
 const settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('lightrope.settings') || '{}') };
@@ -32,7 +32,7 @@ function bindNumber(id, key, onChange) {
   el.value = settings[key];
   el.addEventListener('change', () => {
     const v = parseFloat(el.value);
-    if (!Number.isFinite(v) || v < 0 || (v === 0 && key !== 'ribDepth')) { el.value = settings[key]; return; } // rib depth 0 = auto
+    if (!Number.isFinite(v) || v < 0 || (v === 0 && key !== 'ribDepth' && key !== 'tapeW')) { el.value = settings[key]; return; } // rib depth 0 = auto
     settings[key] = v; save(); onChange && onChange();
   });
 }
@@ -77,7 +77,13 @@ function initControls() {
   bindNumber('bendR', 'bendR', scheduleRope);
   $('forceSmooth').checked = settings.forceSmooth;
   $('forceSmooth').addEventListener('change', e => { settings.forceSmooth = e.target.checked; save(); scheduleRope(); });
-  for (const k of ['nozzle', 'wallLines', 'snapPct', 'clipSpacing', 'ribW', 'ribDepth', 'bedX', 'bedY', 'bedZ']) bindNumber(k, k, () => { frame = null; scheduleFrame(); });
+  for (const k of ['nozzle', 'wallLines', 'snapPct', 'clipSpacing', 'ribW', 'ribDepth', 'tapeW', 'bedX', 'bedY', 'bedZ']) bindNumber(k, k, () => { frame = null; scheduleFrame(); });
+  $('tape').checked = settings.tape;
+  const showTape = () => { document.body.classList.toggle('tapeMode', settings.tape); document.body.classList.toggle('tapeFront', settings.tapeFace !== 'side'); };
+  $('tapeFace').value = settings.tapeFace;
+  $('tapeFace').addEventListener('change', e => { settings.tapeFace = e.target.value; save(); showTape(); frame = null; scheduleFrame(); });
+  showTape();
+  $('tape').addEventListener('change', e => { settings.tape = e.target.checked; save(); showTape(); frame = null; scheduleFrame(); });
   $('hexWeb').checked = settings.hexWeb;
   $('hexWeb').addEventListener('change', e => { settings.hexWeb = e.target.checked; save(); frame = null; scheduleFrame(); });
   $('zipBtn').addEventListener('click', downloadZip);
@@ -238,7 +244,7 @@ function computeFrame() {
   try {
     frame = buildFrame(rope, {
       nozzle: settings.nozzle, wallLines: settings.wallLines, snapPct: settings.snapPct,
-      clipSpacing: settings.clipSpacing, ribW: settings.ribW, ribDepth: settings.ribDepth, hexWeb: settings.hexWeb, bed: bed(),
+      clipSpacing: settings.clipSpacing, ribW: settings.ribW, ribDepth: settings.ribDepth, hexWeb: settings.hexWeb, tape: settings.tape, tapeW: settings.tapeW, tapeFace: settings.tapeFace, bed: bed(),
     });
     for (const p of frame.parts) {
       p.print = layFlat(p.mesh, p.down, bed());
@@ -264,6 +270,8 @@ function showRibDepth() {
   const tooSmall = asked > 0 && asked < s.minDepth - 0.05;
   const where = got < clip - 0.05 ? ', a strip flush with the back (wall side)' : got > clip + 0.05 ? ', centred on the rope' : '';
   el.classList.toggle('warn', tooSmall);
+  if (s.sideMode) { el.classList.remove('warn'); el.textContent = `→ rib ${got} mm deep (at least the tape width and the light Ø plus walls), ${+s.ribW.toFixed(1)} mm wide. The light is glued to its side wall.`; return; }
+  if (s.tape) { el.classList.toggle('warn', tooSmall); el.textContent = `→ band ${got} mm deep${tooSmall ? ` (the shallowest that prints solidly is ${min} mm)` : ''}, ${+s.ribW.toFixed(1)} mm wide. Its front face is where the tape goes.`; return; }
   el.textContent = (tooSmall ? `→ ${got} mm (the shallowest that prints solidly is ${min} mm)` : `→ ${got} mm${where}`)
     + `. The clips stay ${clip} mm deep to wrap ${why}. Depth points toward you in the 3D view; rotate it to see it.`;
 }
@@ -393,10 +401,14 @@ function renderStats() {
     el.innerHTML = [
       card(String(s.pieces), 'Frame pieces (printed flat)'),
       card(big.length ? `${big.length} too big` : 'all fit ✓', `Parts vs. bed ${settings.bedX} × ${settings.bedY} × ${settings.bedZ} mm`, big.length > 0),
-      card(`${s.sleeves}`, 'Joint sleeves (push on sideways, glue)'),
+      card(`${s.sleeves}`, s.tape && !s.sideMode ? 'Joint sleeves (push on from the back, glue)' : 'Joint sleeves (push on sideways, glue)'),
       card(`${s.ears}`, 'Ears for the depth loops'),
-      card(`${s.clips}`, `Snap clips (every ~${settings.clipSpacing} mm)`),
-      card(`${+s.ribW.toFixed(1)} × ${Math.round(s.height)} mm`, `Rib width × depth (clips ${Math.round(s.clipDepth)} mm deep; wall ${s.wall.toFixed(1)} mm)`),
+      s.tape ? card('none', 'Snap clips (clipless: light glued on with its tape)') : card(`${s.clips}`, `Snap clips (every ~${settings.clipSpacing} mm)`),
+      s.sideMode ? card(`${+s.ribW.toFixed(1)} × ${+s.height.toFixed(1)} mm`, `Rib width × depth (light glued to its side wall, lit front & back)`) :
+      s.tape ? card(`${+s.ribW.toFixed(1)} × ${+s.height.toFixed(1)} mm`, `Band width × depth (front face = glue face)`) : card(`${+s.ribW.toFixed(1)} × ${Math.round(s.height)} mm`, `Rib width × depth (clips ${Math.round(s.clipDepth)} mm deep; wall ${s.wall.toFixed(1)} mm)`),
+      ...(s.tape && (s.ears || s.stacks) ? [card(`${s.ears} loops`, `A glued light cannot stack or turn around in depth: ${s.ears ? s.ears + ' depth loop(s)' : ''}${s.ears && s.stacks ? ' and ' : ''}${s.stacks ? 'retraced lines' : ''} in this route. Use a drawing with one continuous line, or exclude lines.`, true)] : []),
+      ...(s.sideMode ? [card(`${s.noRoom + s.switches}`, s.noRoom + s.switches ? `Problem spots in the 3D view: ${s.noRoom} red (no room for the rib beside the light), ${s.switches} orange (rib changes side and passes behind the light: dark from the back)` : 'Problem spots: none, the rib fits beside the light everywhere', s.noRoom + s.switches > 0)] : []),
+      ...(s.tape && s.links ? [card('links', 'Links between separate parts are not covered in clipless mode: cover the light there with black tape.', true)] : []),
       card(m(rope.stats.total), 'Rope length needed'),
       card(Math.round(frame.ms) + ' ms', 'Compute time'),
     ].join('');
