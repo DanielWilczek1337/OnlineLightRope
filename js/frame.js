@@ -13,7 +13,8 @@
 //    pieces only at straight, isolated spots.
 //  - ears: one per line end, holding the depth loop. Printed flat on their side.
 //  - joint sleeves: U-channels sliding over the rib at every cut / ear joint.
-//  - stand: base plate with a cradle at the lowest point (power inlet).
+//  - stand(s): base plate with a cradle at the lowest point (power inlet); wide
+//    drawings get extra feet at other low valleys, each a separate small stand.
 //
 // Clipless (tape) mode: for lights with adhesive tape. The rib becomes a flat
 // band centred under the light (tape width + 1 mm each side) whose front face
@@ -431,13 +432,14 @@ export function buildFrame(rope, o) {
   });
 
   // ---- stand ----
-  const stand = buildStand();
+  const stands = buildStands();
 
   sleeves.forEach((s, i) => { s.name = `sleeve-${String(i + 1).padStart(2, '0')}`; });
-  const parts = [...pieces, ...ears, ...sleeves.filter(Boolean), ...(stand ? [stand] : [])];
+  const parts = [...pieces, ...ears, ...sleeves.filter(Boolean), ...stands];
   return {
     parts, problems,
     stats: {
+      stands: stands.length,
       pieces: pieces.length, ears: ears.length, sleeves: sleeves.length, clips: clipCount,
       cuts: cuts.size, height: ribHi - ribLo, minDepth: ribMin, clipDepth: 2 * Hc, stacks, wall: w, ribW: tape && !sideMode ? 2 * tapeHalf : ribW, clipTop,
       snapBeads: snap.beads, tape, sideMode, links: rope.kinds.some(k => k === K_BRIDGE),
@@ -712,26 +714,59 @@ export function buildFrame(rope, o) {
     return { pts, cum, length: cum[cum.length - 1] };
   }
 
-  function buildStand() {
-    let low = null;
-    chains.forEach(ch => ch.pts.forEach((p, k) => { if (!low || p[1] < low.p[1]) low = { p, ch, k }; }));
-    if (!low) return null;
-    const f = chainFrame(low.ch, low.k);
-    const reach = Math.max(-BS0, BS1, tape ? 0 : ro);
-    const bottom = low.p[1] - reach * Math.abs(f.s[1]) - 0.3; // lowest frame point (Y) minus clearance
-    const zin = Math.max(-ribLo, ribHi, clipTop) + 0.4, wall = 3, wallH = 15, base = 3, plateT = 4;
-    // overall drawing size for the plate
+  // Stand feet: the lowest point always gets one; wide drawings get more at
+  // other low valleys (e.g. wave bottoms) that are spread out, close to the
+  // lowest level and have nothing below them. Each foot is its own small stand
+  // (cradle on a pedestal on a base plate); all plates share one floor level.
+  function buildStands() {
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     chains.forEach(ch => ch.pts.forEach(p => { minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]); minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); }));
-    const plateW = clamp(0.5 * (maxX - minX), 100, Math.max(bed[0], bed[1]) - 10);
-    const plateD = clamp(0.3 * (maxY - minY), 100, Math.min(bed[0], bed[1]) - 10);
-    const x = low.p[0], L = 50;
-    const m = newMesh();
-    append(m, box([x - L / 2, bottom - base, -zin - wall], [x + L / 2, bottom, zin + wall]));        // cradle floor
-    append(m, box([x - L / 2, bottom, zin], [x + L / 2, bottom + wallH, zin + wall]));               // front cheek
-    append(m, box([x - L / 2, bottom, -zin - wall], [x + L / 2, bottom + wallH, -zin]));             // back cheek
-    append(m, box([x - plateW / 2, bottom - base - plateT, -plateD / 2], [x + plateW / 2, bottom - base, plateD / 2])); // base plate
-    return { name: 'stand', kind: 'stand', mesh: m, down: [0, -1, 0] };
+    if (minX === Infinity) return [];
+    const width = maxX - minX, height = maxY - minY, L = 40, wall = 3, wallH = 15, base = 3, plateT = 4;
+    const reach = Math.max(-BS0, BS1, tape ? 0 : ro);
+    const zin = Math.max(-ribLo, ribHi, clipTop) + 0.4;
+    // candidate valleys: lowest point within ±25 mm of path, nothing else below it
+    const cand = [];
+    chains.forEach(ch => ch.pts.forEach((p, k) => {
+      for (let m = k - 1; m >= 0 && ch.cum[k] - ch.cum[m] < 25; m--) if (ch.pts[m][1] < p[1]) return;
+      for (let m = k + 1; m < ch.pts.length && ch.cum[m] - ch.cum[k] < 25; m++) if (ch.pts[m][1] <= p[1]) return;
+      const near = (c2, m) => c2 === ch && Math.abs(c2.cum[m] - ch.cum[k]) < 40;
+      for (const c2 of chains) for (let m = 0; m < c2.pts.length; m++) {
+        const q = c2.pts[m];
+        if (!near(c2, m) && Math.abs(q[0] - p[0]) < L / 2 + wall + reach + 3 && q[1] < p[1] + reach + 1) return;
+      }
+      const fr = chainFrame(ch, k);
+      cand.push({ p, bottom: p[1] - reach * Math.abs(fr.s[1]) - 0.3 });
+    }));
+    if (!cand.length) { // fallback: the very lowest point
+      let low = null;
+      chains.forEach(ch => ch.pts.forEach((p, k) => { if (!low || p[1] < low.p[1]) low = { p, ch, k }; }));
+      cand.push({ p: low.p, bottom: low.p[1] - reach * Math.abs(chainFrame(low.ch, low.k).s[1]) - 0.3 });
+    }
+    cand.sort((x, y) => x.bottom - y.bottom);
+    const floorY = cand[0].bottom;
+    const maxLift = clamp(0.1 * height, 30, 60), gap = Math.max(90, 0.2 * width);
+    const feet = [cand[0]];
+    for (const c2 of cand) {
+      if (feet.length >= 5 || c2.bottom - floorY > maxLift) continue;
+      if (feet.every(f => Math.abs(f.p[0] - c2.p[0]) >= gap)) feet.push(c2);
+    }
+    feet.sort((x, y) => x.p[0] - y.p[0]);
+    const one = feet.length === 1;
+    const plateD = clamp(0.3 * height, 100, Math.min(bed[0], bed[1]) - 10);
+    let minGap = Infinity;
+    for (let i = 1; i < feet.length; i++) minGap = Math.min(minGap, feet[i].p[0] - feet[i - 1].p[0]);
+    const plateW = one ? clamp(0.5 * width, 100, Math.max(bed[0], bed[1]) - 10) : clamp(0.8 * minGap, 60, 120);
+    const ground = floorY - base;
+    return feet.map((ft, i) => {
+      const x = ft.p[0], bottom = ft.bottom, m = newMesh();
+      append(m, box([x - L / 2, bottom - base, -zin - wall], [x + L / 2, bottom, zin + wall]));        // cradle floor
+      append(m, box([x - L / 2, bottom, zin], [x + L / 2, bottom + wallH, zin + wall]));               // front cheek
+      append(m, box([x - L / 2, bottom, -zin - wall], [x + L / 2, bottom + wallH, -zin]));             // back cheek
+      if (bottom - base > ground + 0.01) append(m, box([x - L / 2, ground, -zin - wall], [x + L / 2, bottom - base, zin + wall])); // pedestal up to a higher valley
+      append(m, box([x - plateW / 2, ground - plateT, -plateD / 2], [x + plateW / 2, ground, plateD / 2])); // base plate
+      return { name: one ? 'stand' : `stand-${String(i + 1).padStart(2, '0')}`, kind: 'stand', mesh: m, down: [0, -1, 0] };
+    });
   }
 }
 
