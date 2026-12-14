@@ -340,7 +340,7 @@ function assemblyNotes() {
     '',
     'Parts (every STL already lies flat; no supports needed):',
     `  frame-NN   ${s.pieces} frame pieces. Lay them out like the picture.`,
-    `  sleeve-NN  ${s.sleeves} joint sleeves. Push one sideways over each joint (from the rope side) and glue.`,
+    `  sleeve-NN  ${s.sleeves} joint sleeves. Snap one over each joint (from the rope side); a drop of glue makes it permanent. Print them standing on their end.`,
     `  ear-NN     ${s.ears} ears. Each holds the turn-around loop at a line end and joins the frame with a sleeve.`,
     '  stand      base with a cradle under the lowest point (power inlet).',
     '',
@@ -401,7 +401,7 @@ function renderStats() {
     el.innerHTML = [
       card(String(s.pieces), 'Frame pieces (printed flat)'),
       card(big.length ? `${big.length} too big` : 'all fit ✓', `Parts vs. bed ${settings.bedX} × ${settings.bedY} × ${settings.bedZ} mm`, big.length > 0),
-      card(`${s.sleeves}`, s.tape && !s.sideMode ? 'Joint sleeves (push on from the back, glue)' : 'Joint sleeves (push on sideways, glue)'),
+      card(`${s.sleeves}`, s.tape && !s.sideMode ? 'Joint sleeves (snap on from the back; print lying flat)' : 'Joint sleeves (snap on sideways; print standing on their end)'),
       card(`${s.ears}`, 'Ears for the depth loops'),
       s.tape ? card('none', 'Snap clips (clipless: light glued on with its tape)') : card(`${s.clips}`, `Snap clips (every ~${settings.clipSpacing} mm)`),
       s.sideMode ? card(`${+s.ribW.toFixed(1)} × ${+s.height.toFixed(1)} mm`, `Rib width × depth (light glued to its side wall, lit front & back)`) :

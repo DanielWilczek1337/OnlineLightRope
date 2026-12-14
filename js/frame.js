@@ -78,17 +78,31 @@ export function buildFrame(rope, o) {
   const ribTop = ribHi < Hc - 0.05 ? ribHi : null; // shallow strip: clip backs are rounded down onto it
   const clipSingle = clipProfile(ri, w, 0, 0, a, -ribLo, -(ri + ribW), ribTop);
   const clipStacked = clipProfile(ri, w, h, 0, a, -ribLo, -(ri + ribW), ribTop);
-  const sleeveProfile = tape && !sideMode ? (() => {
-    // U around the band's back and sides, open to the front; side walls stop
-    // 0.5 mm short of the glue face so the tape lies flat over the joint
-    const A0 = ribS0 - cs - sleeveW, A1 = ribS1 + cs + sleeveW, I0 = ribS0 - cs, I1 = ribS1 + cs;
-    const B0 = ribLo - cs - sleeveW, iB = ribLo - cs, F = ribHi - 0.5;
-    return [[A0, B0], [A1, B0], [A1, F], [I1, F], [I1, iB], [I0, iB], [I0, F], [A0, F]];
-  })() : (() => {
-    const b0 = BS0 - cs - sleeveW, s1 = BS1 - 0.5, in0 = BS0 - cs;
-    const T0 = ribLo - cs - sleeveW, T1 = ribHi + cs + sleeveW, i0 = ribLo - cs, i1 = ribHi + cs;
-    return [[b0, T0], [s1, T0], [s1, i0], [in0, i0], [in0, i1], [s1, i1], [s1, T1], [b0, T1]];
+  // Joint sleeves are snap-on U-channels: the flanges reach just past the rib's
+  // open edge and end in a 0.4 mm bead (45° lead-in to spread them as the sleeve
+  // goes on, 45° catch behind the rib's edge). A flange whose bead would touch
+  // the light stays short, without a bead (glue it there).
+  const snap = (() => {
+    const e = 0.4, tipLen = 0.6, t = sleeveW;
+    // local coordinates: x towards the open side; rib x in [X0, X1], y in [Y0, Y1]
+    const snapU = (X0, X1, Y0, Y1, clear) => {
+      const Xb = X0 - cs - t, xr = X1 + cs, xt = xr + 2 * e + tipLen, yb = Y0 - cs, yt = Y1 + cs, short = X1 - 0.5;
+      const okB = [xr, xr + e, xr + 2 * e, xt].every(x => clear(x, yb)) && clear(xr + e, yb + e);
+      const okT = [xr, xr + e, xr + 2 * e, xt].every(x => clear(x, yt)) && clear(xr + e, yt - e);
+      const bottom = okB ? [[Xb, yb - t], [xt, yb - t], [xt, yb], [xr + 2 * e, yb], [xr + e, yb + e], [xr, yb]] : [[Xb, yb - t], [short, yb - t], [short, yb]];
+      const top = okT ? [[xr, yt], [xr + e, yt - e], [xr + 2 * e, yt], [xt, yt], [xt, yt + t], [Xb, yt + t]] : [[short, yt], [short, yt + t], [Xb, yt + t]];
+      return { prof: [...bottom, [X0 - cs, yb], [X0 - cs, yt], ...top], beads: okB + okT };
+    };
+    if (tape && !sideMode) {
+      // front glue face: opens to the front (x = ν, y = σ); beads sit beside the tape
+      const u = snapU(ribLo, ribHi, ribS0, ribS1, (x, y) => Math.abs(y) > tapeHalf - 1 + 0.05);
+      return { prof: u.prof.map(([x, y]) => [y, x]).reverse(), beads: u.beads };
+    }
+    // beside the light: opens towards it (x = σ, y = ν); keep the beads off the rope
+    const rc = sideMode ? r : ri;
+    return snapU(BS0, BS1, ribLo, ribHi, (x, y) => Math.hypot(x, y) >= rc);
   })();
+  const sleeveProfile = snap.prof;
   const clipTop = tape ? ribHi : Math.max(...clipStacked.map(p => p[1]));
   const crossProfile = [[-(r + ribW), ribLo], [r + ribW, ribLo], [r + ribW, -(r + c)], [-(r + ribW), -(r + c)]]; // passes behind the light
 
@@ -426,7 +440,7 @@ export function buildFrame(rope, o) {
     stats: {
       pieces: pieces.length, ears: ears.length, sleeves: sleeves.length, clips: clipCount,
       cuts: cuts.size, height: ribHi - ribLo, minDepth: ribMin, clipDepth: 2 * Hc, stacks, wall: w, ribW: tape && !sideMode ? 2 * tapeHalf : ribW, clipTop,
-      tape, sideMode, links: rope.kinds.some(k => k === K_BRIDGE),
+      snapBeads: snap.beads, tape, sideMode, links: rope.kinds.some(k => k === K_BRIDGE),
       switches: problems.filter(p => p.why === 'side').length, noRoom: problems.filter(p => p.why === 'room').length,
     },
   };
@@ -556,11 +570,19 @@ export function buildFrame(rope, o) {
     return k;
   }
   function sleeveAt(ch, u) {
+    // standing on its end, a sleeve on a curve leans by the curve's turn: keep
+    // that under ~42° (no supports) by shortening it on tight curves
+    const turn = L => { const a = frameAtArc(ch, u - L / 2).s, b = frameAtArc(ch, u + L / 2).s; return Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1]))); };
+    let len = sleeveLen;
+    if (!(tape && !sideMode)) while (len > 20 && turn(len) > (42 * Math.PI) / 180) len -= 2;
     const frames = [];
-    for (let t = -sleeveLen / 2; t <= sleeveLen / 2 + 1e-9; t += sleeveLen / 8) frames.push(frameAtArc(ch, u + t));
+    for (let t = -len / 2; t <= len / 2 + 1e-9; t += len / 8) frames.push(frameAtArc(ch, u + t));
     const sg = ch.node ? ribSign[ch.node[nearestK(ch, u)]] : 1;
     const mesh = sweep(frames, sg > 0 ? sleeveProfile : mirror(sleeveProfile));
-    return { kind: 'sleeve', mesh, down: tape && !sideMode ? [0, 0, -1] : scale(frames[4].s, -sg) };
+    // front-glue sleeves lie on their flat back; the others stand on their end
+    // face (always flat), so the cross-section with its beads needs no support
+    const t0 = cross(frames[0].s, [0, 0, 1]);
+    return { kind: 'sleeve', mesh, down: tape && !sideMode ? [0, 0, -1] : scale(t0, -1) };
   }
 
   // Which side of the light each rib point goes (side-glued tape mode).
