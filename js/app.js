@@ -270,7 +270,7 @@ function showRibDepth() {
   const tooSmall = asked > 0 && asked < s.minDepth - 0.05;
   const where = got < clip - 0.05 ? ', a strip flush with the back (wall side)' : got > clip + 0.05 ? ', centred on the rope' : '';
   el.classList.toggle('warn', tooSmall);
-  if (s.sideMode) { el.classList.remove('warn'); el.textContent = `→ rib ${got} mm deep (at least the tape width and the light Ø plus walls), ${+s.ribW.toFixed(1)} mm wide. The light is glued to its side wall.`; return; }
+  if (s.sideMode) { el.classList.remove('warn'); el.textContent = `→ rib ${got} mm deep (at least the tape width; it reaches at least 3 mm behind the light so the bridges where it changes sides are strong), ${+s.ribW.toFixed(1)} mm wide. The light is glued to its side wall.`; return; }
   if (s.tape) { el.classList.toggle('warn', tooSmall); el.textContent = `→ band ${got} mm deep${tooSmall ? ` (the shallowest that prints solidly is ${min} mm)` : ''}, ${+s.ribW.toFixed(1)} mm wide. Its front face is where the tape goes.`; return; }
   el.textContent = (tooSmall ? `→ ${got} mm (the shallowest that prints solidly is ${min} mm)` : `→ ${got} mm${where}`)
     + `. The clips stay ${clip} mm deep to wrap ${why}. Depth points toward you in the 3D view; rotate it to see it.`;
@@ -407,7 +407,7 @@ function renderStats() {
       s.sideMode ? card(`${+s.ribW.toFixed(1)} × ${+s.height.toFixed(1)} mm`, `Rib width × depth (light glued to its side wall, lit front & back)`) :
       s.tape ? card(`${+s.ribW.toFixed(1)} × ${+s.height.toFixed(1)} mm`, `Band width × depth (front face = glue face)`) : card(`${+s.ribW.toFixed(1)} × ${Math.round(s.height)} mm`, `Rib width × depth (clips ${Math.round(s.clipDepth)} mm deep; wall ${s.wall.toFixed(1)} mm)`),
       ...(s.tape && (s.ears || s.stacks) ? [card(`${s.ears} loops`, `A glued light cannot stack or turn around in depth: ${s.ears ? s.ears + ' depth loop(s)' : ''}${s.ears && s.stacks ? ' and ' : ''}${s.stacks ? 'retraced lines' : ''} in this route. Use a drawing with one continuous line, or exclude lines.`, true)] : []),
-      ...(s.sideMode ? [card(`${s.noRoom + s.switches}`, s.noRoom + s.switches ? `Problem spots in the 3D view: ${s.noRoom} red (no room for the rib beside the light), ${s.switches} orange (rib changes side and passes behind the light: dark from the back)` : 'Problem spots: none, the rib fits beside the light everywhere', s.noRoom + s.switches > 0)] : []),
+      ...(s.sideMode ? [card(`${s.noRoom + s.switches}`, s.noRoom + s.switches ? `Problem spots in the 3D view: ${s.noRoom} red (no room for the rib beside the light)` : 'Problem spots: none, the rib fits beside the light everywhere', s.noRoom + s.switches > 0)] : []),
       ...(s.tape && s.links ? [card('links', 'Links between separate parts are not covered in clipless mode: cover the light there with black tape.', true)] : []),
       card(m(rope.stats.total), 'Rope length needed'),
       card(Math.round(frame.ms) + ' ms', 'Compute time'),

@@ -53,7 +53,13 @@ export function buildFrame(rope, o) {
   const sideMode = tape && o.tapeFace === 'side';
   const tapeHalf = (o.tapeW > 0 ? o.tapeW : ropeD) / 2 + 1; // band half width: light + 1 mm each side
   let ribLo = -Hc, ribHi = Hc;
-  if (sideMode) { const D = Math.max(o.tapeW > 0 ? o.tapeW : ropeD, 2 * (r + c) + 2 * w, want); ribLo = -D / 2; ribHi = D / 2; }
+  const crossT = Math.max(3, 2 * w); // bridge behind the light where the rib changes sides
+  if (sideMode) {
+    // the rib reaches far enough behind the light that a side-change bridge is
+    // at least crossT thick (it carries the whole spine there)
+    const D = Math.max(o.tapeW > 0 ? o.tapeW : ropeD, 2 * (r + c) + 2 * w, want);
+    ribLo = Math.min(-D / 2, -(r + c) - crossT); ribHi = Math.max(D / 2, ribLo + D);
+  }
   else if (tape) { ribHi = -r; ribLo = ribHi - Math.max(ribMin, want || 8); } // band behind the light, front face = glue face // band behind the light, front face = glue face
   else if (want >= 2 * Hc) { ribLo = -want / 2; ribHi = want / 2; }
   else if (want > 0) ribHi = ribLo + Math.max(ribMin, want);
@@ -317,8 +323,10 @@ export function buildFrame(rope, o) {
       for (let k = k0; k < k1; k++) {
         if (ribSign[ch.node[k + 1]] !== ribSign[ch.node[k]]) {
           runs.push([rs, k + 1, ribSign[ch.node[k]]]);
-          const u = ch.cum[k + 1], L = ribW / 2 + 1.5;
-          append(piece.mesh, sweep([frameAtArc(ch, u - L), frameAtArc(ch, u), frameAtArc(ch, u + L)], crossProfile));
+          const u = ch.cum[k + 1], L = Math.max(ribW / 2 + 1.5, 6);
+          const fr = [];
+          for (let q = -4; q <= 4; q++) fr.push(frameAtArc(ch, u + (q / 4) * L));
+          append(piece.mesh, sweep(fr, crossProfile));
           rs = k + 1;
         }
       }
@@ -673,6 +681,17 @@ export function buildFrame(rope, o) {
         runs.forEach((rn, i) => { if (rn.len < minRun && (!worst || rn.len < worst.rn.len)) worst = { rn, i }; });
         if (!worst) break;
         for (let k = worst.rn.a; k <= worst.rn.b; k++) v[k] = -v[k];
+      }
+      // no side changes (they leave a dark spot and a weak bridge): the whole
+      // line keeps one side, the one where the rib lacks room over the shortest
+      // length; being on the inside of a shape only breaks ties
+      if (!o.allowSideChange) {
+        const need = r + ribW + r + 0.3, cost = { 1: 0, [-1]: 0 };
+        for (let k = 0; k < n; k++) {
+          const id = ch.node[k], seg = k ? ch.cum[k] - ch.cum[k - 1] : 0;
+          for (const sg of [1, -1]) cost[sg] += seg * (((sg > 0 ? roomM[id] : roomP[id]) < need ? 20 : 0) + (v[k] !== sg ? 1 : 0));
+        }
+        v.fill(cost[1] <= cost[-1] ? 1 : -1);
       }
       ch.switches = [];
       for (let k = 0; k < n; k++) {
