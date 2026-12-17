@@ -168,11 +168,15 @@ function updateSizeFields() {
 const mmPerPx = () => (result?.bbox ? settings.heightMm / bboxH() : 0);
 
 // ---------- image loading ----------
+let srcName = 'light-rope'; // drawing's file name (without extension), used for downloads
+const baseName = n => (n.split(/[\\/]/).pop().replace(/\.[^.]*$/, '').replace(/[^\p{L}\p{N}_\-]+/gu, '_').replace(/^_+|_+$/g, '')) || 'light-rope';
 async function loadFile(file) {
+  srcName = baseName(file.name);
   await loadImage(await createImageBitmap(file));
 }
 
 async function loadUrl(url) {
+  srcName = baseName(decodeURIComponent(url.split('?')[0]));
   const res = await fetch(url);
   if (!res.ok) throw new Error('Could not load ' + url);
   await loadImage(await createImageBitmap(await res.blob()));
@@ -313,7 +317,12 @@ function renderParts() {
   el.innerHTML = `<table><thead><tr><th>Part</th><th>Type</th><th>Print size (lying on the bed)</th><th>Bed</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }
 
-const fileBase = () => `light-rope-${settings.heightMm}mm`;
+// <drawing>_<width>x<height>mm_<rope length>m, e.g. sailboat_538x600mm_3.53m
+const fileBase = () => {
+  const H = settings.heightMm, W = result?.bbox ? Math.round(H * bboxW() / bboxH()) : null;
+  const len = rope?.stats?.total;
+  return [srcName, W ? `${W}x${H}mm` : `${H}mm`, len ? `${(len / 1000).toFixed(2)}m` : null].filter(Boolean).join('_');
+};
 function download(blob, name) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = name;
